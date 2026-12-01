@@ -512,6 +512,9 @@ public class MapRendererContext {
 		GeoTiffCollection geoTiffCollection = getGeoTiffCollection();
 		int elevationTileSize = mapRendererView.getElevationDataTileSize();
 		mapRendererView.setElevationDataProvider(new SqliteHeightmapTileProvider(geoTiffCollection, elevationTileSize));
+		// Keep the bookkeeping consistent with recreateHeightmapProvider():
+		// consumers of isHeightmapsActive() must see the forced binding.
+		heightmapsActive = true;
 		return true;
 	}
 

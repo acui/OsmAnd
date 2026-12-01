@@ -61,6 +61,13 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 	private VectorLinesCollection vectorLinesCollection;
 	private VectorLine frameLine;
 
+	// The frame the draped ring was last built for: the ring is expensive
+	// (257 JNI-marshalled points + a core-side symbol rebuild) and onDraw
+	// runs at frame rate while panning — rebuild it only when it moves.
+	private LatLon lastFrameCenter;
+	private double lastFrameWidthMeters;
+	private double lastFrameHeightMeters;
+
 	public PrintPreviewLayer(@NonNull Context context, @NonNull TopoPrintPlugin plugin) {
 		super(context);
 		app = (OsmandApplication) context.getApplicationContext();
@@ -131,7 +138,7 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 		// line (same mechanism the coordinate grid uses to follow the
 		// relief); the flat canvas stroke stays only as a fallback for the
 		// v1 engine / missing renderer.
-		if (!updateFrameLine(corners, nightMode)) {
+		if (!updateFrameLine(corners, nightMode, center, params)) {
 			canvas.drawPath(framePath, framePaint);
 		}
 
@@ -147,7 +154,8 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 	 * between the corners. Returns false when the native renderer is not
 	 * available.
 	 */
-	private boolean updateFrameLine(@NonNull LatLon[] corners, boolean nightMode) {
+	private boolean updateFrameLine(@NonNull LatLon[] corners, boolean nightMode,
+			@NonNull LatLon center, @NonNull PrintParameters params) {
 		MapRendererView mapRenderer = getMapRenderer();
 		if (mapRenderer == null) {
 			return false;
@@ -167,21 +175,34 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 		if (!mapRenderer.hasSymbolsProvider(vectorLinesCollection)) {
 			mapRenderer.addSymbolsProvider(vectorLinesCollection);
 		}
-		QVectorPointI points = new QVectorPointI();
-		for (int edge = 0; edge < corners.length; edge++) {
-			LatLon from = corners[edge];
-			LatLon to = corners[(edge + 1) % corners.length];
-			PointI from31 = NativeUtilities.getPoint31FromLatLon(from);
-			PointI to31 = NativeUtilities.getPoint31FromLatLon(to);
-			for (int i = 0; i < FRAME_SUBDIVISIONS_PER_EDGE; i++) {
-				double t = (double) i / FRAME_SUBDIVISIONS_PER_EDGE;
-				points.add(new PointI(
-						(int) Math.round(from31.getX() + (to31.getX() - from31.getX()) * t),
-						(int) Math.round(from31.getY() + (to31.getY() - from31.getY()) * t)));
+		// Rebuild the 257-point ring only when the frame actually moved:
+		// onDraw runs at frame rate while panning, and every setPoints()
+		// costs a core-side symbol rebuild.
+		boolean frameMoved = lastFrameCenter == null
+				|| lastFrameWidthMeters != params.getMapWidthMeters()
+				|| lastFrameHeightMeters != params.getMapHeightMeters()
+				|| Math.abs(lastFrameCenter.getLatitude() - center.getLatitude()) > 1e-6
+				|| Math.abs(lastFrameCenter.getLongitude() - center.getLongitude()) > 1e-6;
+		if (frameMoved) {
+			lastFrameCenter = center;
+			lastFrameWidthMeters = params.getMapWidthMeters();
+			lastFrameHeightMeters = params.getMapHeightMeters();
+			QVectorPointI points = new QVectorPointI();
+			for (int edge = 0; edge < corners.length; edge++) {
+				LatLon from = corners[edge];
+				LatLon to = corners[(edge + 1) % corners.length];
+				PointI from31 = NativeUtilities.getPoint31FromLatLon(from);
+				PointI to31 = NativeUtilities.getPoint31FromLatLon(to);
+				for (int i = 0; i < FRAME_SUBDIVISIONS_PER_EDGE; i++) {
+					double t = (double) i / FRAME_SUBDIVISIONS_PER_EDGE;
+					points.add(new PointI(
+							(int) Math.round(from31.getX() + (to31.getX() - from31.getX()) * t),
+							(int) Math.round(from31.getY() + (to31.getY() - from31.getY()) * t)));
+				}
 			}
+			points.add(points.get(0)); // close the ring
+			frameLine.setPoints(points);
 		}
-		points.add(points.get(0)); // close the ring
-		frameLine.setPoints(points);
 		int color = nightMode ? FRAME_STROKE_COLOR_NIGHT : FRAME_STROKE_COLOR_DAY;
 		frameLine.setFillColor(new FColorARGB(
 				Color.alpha(color) / 255f, Color.red(color) / 255f,
@@ -194,6 +215,7 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 		if (frameLine != null) {
 			frameLine.setIsHidden(true);
 		}
+		lastFrameCenter = null;
 	}
 
 	@Override

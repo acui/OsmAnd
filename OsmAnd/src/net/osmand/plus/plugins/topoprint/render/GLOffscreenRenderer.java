@@ -416,14 +416,13 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		// Paper maps are metric: with the vertical exaggeration live, the 3D
 		// relief displaces elevated terrain and shifts features against the
 		// printed UTM grid — so the DISPLACEMENT must go. The SHADING can
-		// stay: the fragment shader computes the terrain-shadow normals from
-		// the heightmap itself and never reads the z scale, so zScaleFactor 0
-		// flattens the mesh to the exact plane while the dynamic sun-lit
-		// shading keeps its full strength (sun angle/azimuth from the SRTM
-		// settings). setMapRendererView just attached the elevation provider
-		// (SRTM 3D maps enabled); keep it bound and flatten it. The live map
-		// is unaffected: restore() rebinds a context whose setMapRendererView
-		// re-runs recreateHeightmapProvider() and the exaggeration listener
+		// stay: it follows zScaleFactor (gradients in the vertex shader),
+		// while the mesh flattens via the independent displacement scale —
+		// see the configuration below. setMapRendererView just attached the
+		// elevation provider (SRTM 3D maps enabled); keep it bound and
+		// flatten it. The live map is unaffected: restore() rebinds a
+		// context whose setMapRendererView re-runs
+		// recreateHeightmapProvider() and the exaggeration listener
 		// re-pushes the user's zScaleFactor.
 		boolean shading = false;
 		if (printContext.recreateHeightmapProviderForced()) {
@@ -580,8 +579,14 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		int dy = wanted31.getY() - actual31.getY();
 		// Nudge the target by the observed offset (works in any projection:
 		// the mapping is locally linear at these sub-pixel magnitudes).
-		PointI current = NativeUtilities.getPoint31FromLatLon(center);
-		offscreenView.setMapTargetLocation(new PointI(current.getX() + dx, current.getY() + dy));
+		PointI target31 = offscreenView.getTarget();
+		if (target31 != null) {
+			// Base the nudge on the actual target — deriving it from
+			// `center` would silently assume the target still sits at
+			// the centre.
+			offscreenView.setMapTargetLocation(new PointI(
+					target31.getX() + dx, target31.getY() + dy));
+		}
 		Log.i(TAG, "recenter: actual=" + actual + " drift31=(" + dx + "," + dy + ")");
 		return distanceMeters(actual, center);
 	}
@@ -784,10 +789,15 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 				if (actual != null) {
 					PointI actual31 = NativeUtilities.getPoint31FromLatLon(actual);
 					PointI wanted31 = NativeUtilities.getPoint31FromLatLon(center);
-					PointI current31 = NativeUtilities.getPoint31FromLatLon(center);
-					offscreenView.setMapTargetLocation(new PointI(
-							current31.getX() + wanted31.getX() - actual31.getX(),
-							current31.getY() + wanted31.getY() - actual31.getY()));
+					PointI target31 = offscreenView.getTarget();
+					if (target31 != null) {
+						// Slide the actual target by the observed offset;
+						// deriving the base from `center` would silently
+						// assume the target still sits at the centre.
+						offscreenView.setMapTargetLocation(new PointI(
+								target31.getX() + wanted31.getX() - actual31.getX(),
+								target31.getY() + wanted31.getY() - actual31.getY()));
+					}
 				}
 			}
 			mainHandler.postDelayed(() -> {
