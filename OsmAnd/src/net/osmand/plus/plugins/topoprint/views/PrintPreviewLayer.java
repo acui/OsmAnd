@@ -157,8 +157,10 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 			VectorLineBuilder builder = new VectorLineBuilder();
 			builder.setBaseOrder(getPointsOrder() - 10);
 			builder.setLineId(1);
-			// VectorLine width unit: API value * screenScale / 8 = physical pixels.
-			builder.setLineWidth(8.0 * AndroidUtils.dpToPx(app, 2f));
+			// VectorLine width unit: the core multiplies by screenScale/8, so
+			// a constant 8*2 = 16 yields a 2 dp stroke on any density
+			// (dpToPx here would scale twice — very thick on the phone).
+			builder.setLineWidth(16.0);
 			builder.setIsHidden(true);
 			frameLine = builder.buildAndAddToCollection(vectorLinesCollection);
 		}
