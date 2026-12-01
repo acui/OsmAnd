@@ -14,6 +14,7 @@ import net.osmand.core.android.AtlasMapRendererView;
 import net.osmand.core.android.MapRendererContext;
 import net.osmand.core.android.MapRendererView;
 import net.osmand.core.android.MapRendererView.MapRendererViewListener;
+import net.osmand.core.jni.ElevationConfiguration;
 import net.osmand.core.jni.PointI;
 import net.osmand.core.jni.ZoomLevel;
 import net.osmand.data.LatLon;
@@ -21,6 +22,7 @@ import net.osmand.data.RotatedTileBox;
 import net.osmand.plus.OsmandApplication;
 import net.osmand.plus.R;
 import net.osmand.plus.plugins.PluginsHelper;
+import net.osmand.plus.plugins.srtm.SRTMPlugin;
 import net.osmand.plus.plugins.topoprint.PrintParameters;
 import net.osmand.plus.plugins.topoprint.TopoPrintPlugin;
 import net.osmand.plus.plugins.topoprint.compose.UtmMath;
@@ -411,14 +413,44 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		// rows are bottom-up (vertically flipped relative to screen space).
 		offscreenView.enableFrameReader();
 		printContext.setMapRendererView(offscreenView);
-		// Paper maps are metric: 3D relief displaces and shades the terrain,
-		// shifting features against the printed UTM grid. setMapRendererView
-		// just attached the elevation provider (SRTM 3D maps enabled) — strip
-		// it from the print viewport. The live map is unaffected: restore()
-		// rebinds a context whose setMapRendererView re-runs
-		// recreateHeightmapProvider() per the SRTM setting.
-		offscreenView.resetElevationDataProvider();
-		Log.i(TAG, "print viewport: elevation data provider reset (3D relief off)");
+		// Paper maps are metric: with the vertical exaggeration live, the 3D
+		// relief displaces elevated terrain and shifts features against the
+		// printed UTM grid — so the DISPLACEMENT must go. The SHADING can
+		// stay: the fragment shader computes the terrain-shadow normals from
+		// the heightmap itself and never reads the z scale, so zScaleFactor 0
+		// flattens the mesh to the exact plane while the dynamic sun-lit
+		// shading keeps its full strength (sun angle/azimuth from the SRTM
+		// settings). setMapRendererView just attached the elevation provider
+		// (SRTM 3D maps enabled); keep it bound and flatten it. The live map
+		// is unaffected: restore() rebinds a context whose setMapRendererView
+		// re-runs recreateHeightmapProvider() and the exaggeration listener
+		// re-pushes the user's zScaleFactor.
+		boolean shading = false;
+		if (printContext.recreateHeightmapProviderForced()) {
+			ElevationConfiguration elevation = new ElevationConfiguration();
+			SRTMPlugin srtm = PluginsHelper.getPlugin(SRTMPlugin.class);
+			if (srtm != null && srtm.isTerrainShadowsEnabled()) {
+				// The r5.5 core builds in the classic fixed illumination
+				// (no sun-angle knobs); the transparency follows the
+				// Terrain-shadows setting.
+				elevation.setVisualizationAlpha(srtm.getTerrainTransparency() / 255f);
+				shading = true;
+			}
+			// Shading follows zScaleFactor (gradients in the vertex shader):
+			// keep it at 1 for true-slope, full-strength terrain shadows.
+			// The mesh and the symbols flatten via the independent
+			// displacement scale instead — with 0 both sit exactly on the
+			// datum plane, so the printed grid matches the features with
+			// zero parallax, in the ordinary perspective camera.
+			elevation.setZScaleFactor(1f);
+			elevation.setDisplacementScaleFactor(0f);
+			offscreenView.setElevationConfiguration(elevation);
+			Log.i(TAG, "print viewport: terrain mesh flattened (displacement=0, zScale=1), "
+					+ (shading ? "dynamic terrain shading ON" : "no terrain shadows enabled — plain flat map"));
+		} else {
+			offscreenView.resetElevationDataProvider();
+			Log.i(TAG, "print viewport: elevation data provider reset (no heightmap data)");
+		}
 		mainHandler.post(this::step3ConfigureTarget);
 	}
 
@@ -866,7 +898,18 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 			for (int i = 0; i < DRIFT_SAMPLES && !isCancelled(); i++) {
 				LatLon sample = NativeUtilities.getLatLonFromPixel(view, null, w / 2, h / 2);
 				if (sample != null) {
-					best[0] = Math.min(best[0], distanceMeters(sample, center));
+					double drift = distanceMeters(sample, center);
+					// Per-sample dump: the renderer has been observed to
+					// alternate between two camera states while elevation is
+					// bound — target31 vs the raycast centre splits "someone
+					// moved the target" from "the internal state disagrees
+					// with itself", and the zoom tells whether the surface
+					// zoom machinery is flipping.
+					PointI tgt = view.getTarget();
+					Log.i(TAG, String.format("  sample %d: %s zoom=%.3f drift=%.1f m target31=%d,%d",
+							i, sample, view.getZoom(), drift,
+							tgt == null ? 0 : tgt.getX(), tgt == null ? 0 : tgt.getY()));
+					best[0] = Math.min(best[0], drift);
 				}
 				if (best[0] <= centerToleranceMeters()) {
 					break;
