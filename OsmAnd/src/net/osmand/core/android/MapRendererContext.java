@@ -490,6 +490,31 @@ public class MapRendererContext {
 		}
 	}
 
+	/**
+	 * Binds the heightmap provider whenever heightmap DATA is available,
+	 * regardless of the live map's 3D-relief switch — the print flattens the
+	 * mesh itself (displacementScaleFactor 0) and only needs the data for
+	 * terrain shading. Returns false when there is no data to bind (no SRTM
+	 * plugin, no downloaded heightmaps), so the print can strip the provider.
+	 */
+	public boolean recreateHeightmapProviderForced() {
+		MapRendererView mapRendererView = this.mapRendererView;
+		if (mapRendererView == null) {
+			return false;
+		}
+		// Heightmap data lives in the geotiff dir; an empty/missing dir means
+		// nothing to bind (binding an empty collection would produce a plain
+		// flat map anyway, but resetting keeps the print honest about it).
+		File geotiffDir = app.getAppPath(GEOTIFF_DIR);
+		if (!geotiffDir.exists()) {
+			return false;
+		}
+		GeoTiffCollection geoTiffCollection = getGeoTiffCollection();
+		int elevationTileSize = mapRendererView.getElevationDataTileSize();
+		mapRendererView.setElevationDataProvider(new SqliteHeightmapTileProvider(geoTiffCollection, elevationTileSize));
+		return true;
+	}
+
 	private void updateObfMapRasterLayerProvider(@NonNull MapPrimitivesProvider mapPrimitivesProvider,
 												 @NonNull ProviderType providerType) {
 		// Create new OBF map raster layer provider
