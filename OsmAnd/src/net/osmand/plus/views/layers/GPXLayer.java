@@ -45,6 +45,7 @@ import net.osmand.plus.render.OsmandRenderer.RenderingContext;
 import net.osmand.plus.settings.backend.OsmandSettings;
 import net.osmand.plus.settings.backend.preferences.CommonPreference;
 import net.osmand.plus.shared.SharedUtil;
+import net.osmand.plus.plugins.topoprint.TopoPrintPlugin;
 import net.osmand.plus.track.CachedTrack;
 import net.osmand.plus.track.CachedTrackParams;
 import net.osmand.plus.track.Gpx3DLinePositionType;
@@ -716,7 +717,12 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 					}
 				}
 				if (!startFinishPoints.isEmpty() || !splitLabels.isEmpty()) {
-					GpxAdditionalIconsProvider additionalIconsProvider = new GpxAdditionalIconsProvider(getPointsOrder() - selectedGPXFiles.size() - 800, tileBox.getDensity(),
+					// Scale the provider's screen scale by the print render
+					// factor: it drives the split-label text size and the
+					// icon overlap culling, which must match the supersampled
+					// raster during a print render.
+					float iconsScreenScale = tileBox.getDensity() * TopoPrintPlugin.getPrintRenderScale();
+					GpxAdditionalIconsProvider additionalIconsProvider = new GpxAdditionalIconsProvider(getPointsOrder() - selectedGPXFiles.size() - 800, iconsScreenScale,
 							startFinishPoints, startFinishExtraIds, splitLabels,
 							NativeUtilities.createSkImageFromBitmap(startPointImage),
 							NativeUtilities.createSkImageFromBitmap(finishPointImage),
@@ -743,7 +749,11 @@ public class GPXLayer extends OsmandMapLayer implements IContextMenuProvider, IM
 
 	private boolean updateBitmaps() {
 		if (hasMapRenderer()) {
-			float textScale = getTextScale();
+			// During a print render the raster is supersampled relative to
+			// the screen: scale the start/finish bitmaps (and the split-label
+			// style) by the same factor the print presentation scales style
+			// symbols, or they come out tiny against the map.
+			float textScale = getTextScale() * TopoPrintPlugin.getPrintRenderScale();
 			if (this.textScale != textScale || startPointImage == null || mapRendererChanged) {
 				this.textScale = textScale;
 				recreateBitmaps();

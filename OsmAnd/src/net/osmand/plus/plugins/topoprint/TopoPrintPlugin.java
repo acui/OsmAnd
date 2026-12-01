@@ -49,6 +49,23 @@ public class TopoPrintPlugin extends OsmandPlugin {
 	public static final int DEFAULT_DPI = 300;
 	public static final int DEFAULT_SCALE_DENOMINATOR = 25000;
 
+	// Raster-to-style supersampling of the print render currently in
+	// progress (1.0 = no print active). Overlay layers rebuild their core
+	// providers from SCREEN-sized metrics (track stroke widths, start/
+	// finish bitmaps, split-label styles) — while the print's style symbols
+	// scale with the print presentation density. During a render the layers
+	// multiply their screen metrics by this factor so tracks and their
+	// icons keep their proportion against the style-drawn map.
+	private static volatile float printRenderScale = 1.0f;
+
+	public static float getPrintRenderScale() {
+		return printRenderScale;
+	}
+
+	public static void setPrintRenderScale(float scale) {
+		printRenderScale = scale;
+	}
+
 	public final CommonPreference<String> CUSTOM_PAPER_WIDTH;
 	public final CommonPreference<String> CUSTOM_PAPER_HEIGHT;
 	public final CommonPreference<String> PAPER_SIZE;

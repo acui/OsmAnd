@@ -202,6 +202,11 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 			savedContext.setMapRendererView(null);
 		}
 		float supersampling = (float) OffscreenMapRenderer.renderDpi(params) / (float) OffscreenMapRenderer.STYLE_DPI;
+		// Publish the raster-to-style factor for the overlay layers: while
+		// this render is active they rebuild their providers on the
+		// offscreen view from screen-sized metrics, which must scale to
+		// match the print presentation density (see TopoPrintPlugin).
+		TopoPrintPlugin.setPrintRenderScale(supersampling);
 		// Print presentation (no user-setting mutation): mapScaleFactor 1.0 —
 		// identical to the EyePiece/map-rasterizer reference pipeline, so road
 		// stroke widths stay proportional to areas/buildings. Label detail is
@@ -1002,6 +1007,9 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 	}
 
 	private void restore() {
+		// The print presentation is going away: layers rebuilding providers
+		// from now on do it for the live screen density again.
+		TopoPrintPlugin.setPrintRenderScale(1.0f);
 		if (offscreenView != null) {
 			if (listenerAttached) {
 				// MapRendererView.removeListener() locks on its _mapRenderer
