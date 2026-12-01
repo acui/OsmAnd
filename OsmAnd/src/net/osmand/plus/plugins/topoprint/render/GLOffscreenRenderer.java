@@ -899,16 +899,6 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 				LatLon sample = NativeUtilities.getLatLonFromPixel(view, null, w / 2, h / 2);
 				if (sample != null) {
 					double drift = distanceMeters(sample, center);
-					// Per-sample dump: the renderer has been observed to
-					// alternate between two camera states while elevation is
-					// bound — target31 vs the raycast centre splits "someone
-					// moved the target" from "the internal state disagrees
-					// with itself", and the zoom tells whether the surface
-					// zoom machinery is flipping.
-					PointI tgt = view.getTarget();
-					Log.i(TAG, String.format("  sample %d: %s zoom=%.3f drift=%.1f m target31=%d,%d",
-							i, sample, view.getZoom(), drift,
-							tgt == null ? 0 : tgt.getX(), tgt == null ? 0 : tgt.getY()));
 					best[0] = Math.min(best[0], drift);
 				}
 				if (best[0] <= centerToleranceMeters()) {
