@@ -281,14 +281,16 @@ dependencies {
 
 afterEvaluate {
 	def remoteAarSnapshot = "master-snapshot"
-	def localAarFile = file("../../core/wrappers/android/build/outputs/aar/OsmAndCore_android-debug.aar")
-
+	// The AAR variant follows the requested task: a *Release task bundles
+	// the release core, anything else the debug one.
 	def requestedTasks = gradle.startParameter.taskNames.join(",").toLowerCase()
-	// Local core AAR: the historical "opengldebug" shortcut, or any opengl
-	// debug task (e.g. assembleAndroidFullOpenglX86Debug), or an explicit
-	// OSMAND_LOCAL_CORE=1 override — the file must exist either way.
-	def useLocalOsmAndCore = (requestedTasks.contains("opengldebug")
-			|| requestedTasks.contains("openglx86debug")
+	def aarVariant = requestedTasks.contains("release") ? "release" : "debug"
+	def localAarFile = file("../../core/wrappers/android/build/outputs/aar/OsmAndCore_android-${aarVariant}.aar")
+
+	// Local core AAR: any opengl task (debug or release — the variant is
+	// chosen above), or an explicit OSMAND_LOCAL_CORE=1 override — the file
+	// must exist either way.
+	def useLocalOsmAndCore = (requestedTasks.contains("opengl")
 			|| System.getenv("OSMAND_LOCAL_CORE") != null) && localAarFile.exists()
 
 	if (useLocalOsmAndCore) {
