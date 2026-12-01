@@ -11,6 +11,13 @@ import android.graphics.Typeface;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import net.osmand.core.android.MapRendererView;
+import net.osmand.core.jni.FColorARGB;
+import net.osmand.core.jni.PointI;
+import net.osmand.core.jni.QVectorPointI;
+import net.osmand.core.jni.VectorLine;
+import net.osmand.core.jni.VectorLineBuilder;
+import net.osmand.core.jni.VectorLinesCollection;
 import net.osmand.data.LatLon;
 import net.osmand.data.QuadPoint;
 import net.osmand.data.RotatedTileBox;
@@ -39,6 +46,9 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 	private static final int FRAME_FILL_COLOR_NIGHT = Color.argb(48, 0, 0, 0);
 	private static final int CORNER_COLOR = Color.rgb(255, 136, 0);
 
+	/** Per-edge ring subdivisions so the draped line can sample the heightmap between corners. */
+	private static final int FRAME_SUBDIVISIONS_PER_EDGE = 64;
+
 	private final OsmandApplication app;
 	private final TopoPrintPlugin plugin;
 
@@ -47,6 +57,9 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 	private final Paint cornerPaint = new Paint();
 	private final Paint labelPaint = new Paint();
 	private final Path framePath = new Path();
+
+	private VectorLinesCollection vectorLinesCollection;
+	private VectorLine frameLine;
 
 	public PrintPreviewLayer(@NonNull Context context, @NonNull TopoPrintPlugin plugin) {
 		super(context);
@@ -72,6 +85,7 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 	@Override
 	public void onDraw(@NonNull Canvas canvas, @NonNull RotatedTileBox tb, @Nullable DrawSettings drawSettings) {
 		if (!plugin.isActive() || !plugin.PREVIEW.get()) {
+			hideFrameLine();
 			return;
 		}
 		boolean nightMode = drawSettings != null && drawSettings.isNightMode();
@@ -112,11 +126,84 @@ public class PrintPreviewLayer extends OsmandMapLayer {
 		framePath.close();
 
 		canvas.drawPath(framePath, fillPaint);
-		canvas.drawPath(framePath, framePaint);
+
+		// The frame stroke is drawn by the core as a terrain-draped vector
+		// line (same mechanism the coordinate grid uses to follow the
+		// relief); the flat canvas stroke stays only as a fallback for the
+		// v1 engine / missing renderer.
+		if (!updateFrameLine(corners, nightMode)) {
+			canvas.drawPath(framePath, framePaint);
+		}
 
 		drawCornerHandles(canvas, tb, corners);
 		drawCenterCross(canvas, tb);
 		drawLabel(canvas, tb, params);
+	}
+
+	/**
+	 * Draws the frame ring as a core vector line that hugs the terrain: the
+	 * on-surface vector shader samples the heightmap at every ring vertex,
+	 * so the ring is subdivided finely enough for the relief to be followed
+	 * between the corners. Returns false when the native renderer is not
+	 * available.
+	 */
+	private boolean updateFrameLine(@NonNull LatLon[] corners, boolean nightMode) {
+		MapRendererView mapRenderer = getMapRenderer();
+		if (mapRenderer == null) {
+			return false;
+		}
+		if (vectorLinesCollection == null) {
+			vectorLinesCollection = new VectorLinesCollection();
+			VectorLineBuilder builder = new VectorLineBuilder();
+			builder.setBaseOrder(getPointsOrder() - 10);
+			builder.setLineId(1);
+			// VectorLine width unit: API value * screenScale / 8 = physical pixels.
+			builder.setLineWidth(8.0 * AndroidUtils.dpToPx(app, 2f));
+			builder.setIsHidden(true);
+			frameLine = builder.buildAndAddToCollection(vectorLinesCollection);
+		}
+		if (!mapRenderer.hasSymbolsProvider(vectorLinesCollection)) {
+			mapRenderer.addSymbolsProvider(vectorLinesCollection);
+		}
+		QVectorPointI points = new QVectorPointI();
+		for (int edge = 0; edge < corners.length; edge++) {
+			LatLon from = corners[edge];
+			LatLon to = corners[(edge + 1) % corners.length];
+			PointI from31 = NativeUtilities.getPoint31FromLatLon(from);
+			PointI to31 = NativeUtilities.getPoint31FromLatLon(to);
+			for (int i = 0; i < FRAME_SUBDIVISIONS_PER_EDGE; i++) {
+				double t = (double) i / FRAME_SUBDIVISIONS_PER_EDGE;
+				points.add(new PointI(
+						(int) Math.round(from31.getX() + (to31.getX() - from31.getX()) * t),
+						(int) Math.round(from31.getY() + (to31.getY() - from31.getY()) * t)));
+			}
+		}
+		points.add(points.get(0)); // close the ring
+		frameLine.setPoints(points);
+		int color = nightMode ? FRAME_STROKE_COLOR_NIGHT : FRAME_STROKE_COLOR_DAY;
+		frameLine.setFillColor(new FColorARGB(
+				Color.alpha(color) / 255f, Color.red(color) / 255f,
+				Color.green(color) / 255f, Color.blue(color) / 255f));
+		frameLine.setIsHidden(false);
+		return true;
+	}
+
+	private void hideFrameLine() {
+		if (frameLine != null) {
+			frameLine.setIsHidden(true);
+		}
+	}
+
+	@Override
+	public void destroyLayer() {
+		hideFrameLine();
+		MapRendererView mapRenderer = getMapRenderer();
+		if (mapRenderer != null && vectorLinesCollection != null
+				&& mapRenderer.hasSymbolsProvider(vectorLinesCollection)) {
+			mapRenderer.removeSymbolsProvider(vectorLinesCollection);
+		}
+		vectorLinesCollection = null;
+		frameLine = null;
 	}
 
 	private void drawCornerHandles(@NonNull Canvas canvas, @NonNull RotatedTileBox tb, @NonNull LatLon[] corners) {
