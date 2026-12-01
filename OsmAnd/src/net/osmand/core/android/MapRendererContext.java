@@ -17,7 +17,6 @@ import androidx.annotation.Nullable;
 
 import net.osmand.NativeLibrary.RenderedObject;
 import net.osmand.core.jni.*;
-import net.osmand.core.jni.ElevationConfiguration.SlopeAlgorithm;
 import net.osmand.core.jni.ElevationConfiguration.VisualizationStyle;
 import net.osmand.core.jni.IGeoTiffCollection.RasterType;
 import net.osmand.core.jni.MapPresentationEnvironment.LanguagePreference;
@@ -482,6 +481,31 @@ public class MapRendererContext {
 		}
 	}
 
+	/**
+	 * Binds the heightmap provider whenever heightmap DATA is available,
+	 * regardless of the live map's 3D-relief switch — the print flattens the
+	 * mesh itself (zScaleFactor 0) and only needs the data for terrain
+	 * shading. Returns false when there is no data to bind (no SRTM plugin,
+	 * no downloaded heightmaps), so the print can strip the provider.
+	 */
+	public boolean recreateHeightmapProviderForced() {
+		MapRendererView mapRendererView = this.mapRendererView;
+		if (mapRendererView == null) {
+			return false;
+		}
+		// Heightmap data lives in the geotiff dir; an empty/missing dir means
+		// nothing to bind (binding an empty collection would produce a plain
+		// flat map anyway, but resetting keeps the print honest about it).
+		File geotiffDir = app.getAppPath(GEOTIFF_DIR);
+		if (!geotiffDir.exists()) {
+			return false;
+		}
+		GeoTiffCollection geoTiffCollection = getGeoTiffCollection();
+		int elevationTileSize = mapRendererView.getElevationDataTileSize();
+		mapRendererView.setElevationDataProvider(new SqliteHeightmapTileProvider(geoTiffCollection, elevationTileSize));
+		return true;
+	}
+
 	public void resetHeightmapProvider() {
 		MapRendererView mapRendererView = this.mapRendererView;
 		if (mapRendererView != null) {
@@ -652,17 +676,17 @@ public class MapRendererContext {
 		}
 		ElevationConfiguration elevationConfiguration = new ElevationConfiguration();
 		SRTMPlugin plugin = PluginsHelper.getPlugin(SRTMPlugin.class);
-		// The vertex hillshade is drawn only as Terrain shadows, as on iOS
+		// The vertex hillshade is drawn only as Terrain shadows, as on iOS.
+		// The r5.5 core has no separate slope algorithm or sun-angle knobs —
+		// the style and the fixed classic illumination are built in; turning
+		// the feature off is done by clearing the visualization style.
 		if (plugin != null && plugin.isTerrainShadowsEnabled()) {
 			elevationConfiguration.setVisualizationAlpha(plugin.getTerrainTransparency() / 255f);
 		} else {
-			elevationConfiguration.setSlopeAlgorithm(SlopeAlgorithm.None);
 			elevationConfiguration.setVisualizationStyle(VisualizationStyle.None);
 		}
 		if (plugin != null) {
 			elevationConfiguration.setZScaleFactor(plugin.getVerticalExaggerationScale());
-			elevationConfiguration.setHillshadeSunAngle(plugin.HILLSHADE_SUN_ANGLE.get());
-			elevationConfiguration.setHillshadeSunAzimuth(plugin.HILLSHADE_SUN_AZIMUTH.get());
 		}
 		mapRendererView.setElevationConfiguration(elevationConfiguration);
 	}

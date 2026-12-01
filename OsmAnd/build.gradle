@@ -284,7 +284,12 @@ afterEvaluate {
 	def localAarFile = file("../../core/wrappers/android/build/outputs/aar/OsmAndCore_android-debug.aar")
 
 	def requestedTasks = gradle.startParameter.taskNames.join(",").toLowerCase()
-	def useLocalOsmAndCore = requestedTasks.contains("opengldebug") && localAarFile.exists()
+	// Local core AAR: the historical "opengldebug" shortcut, or any opengl
+	// debug task (e.g. assembleAndroidFullOpenglX86Debug), or an explicit
+	// OSMAND_LOCAL_CORE=1 override — the file must exist either way.
+	def useLocalOsmAndCore = (requestedTasks.contains("opengldebug")
+			|| requestedTasks.contains("openglx86debug")
+			|| System.getenv("OSMAND_LOCAL_CORE") != null) && localAarFile.exists()
 
 	if (useLocalOsmAndCore) {
 		println "Using local OsmAndCore AAR (${localAarFile})"
