@@ -435,9 +435,10 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 			SRTMPlugin srtm = PluginsHelper.getPlugin(SRTMPlugin.class);
 			if (srtm != null && srtm.isTerrainShadowsEnabled()) {
 				// The r5.5 core builds in the classic fixed illumination
-				// (no sun-angle knobs); the transparency follows the
-				// Terrain-shadows setting.
-				elevation.setVisualizationAlpha(srtm.getTerrainTransparency() / 255f);
+				// (no sun-angle knobs); the alpha follows the Terrain
+				// shadows INTENSITY (0-100 → 0.0-1.0), the same knob the
+				// live map feeds through updateElevationConfiguration().
+				elevation.setVisualizationAlpha(srtm.getTerrainShadowsIntensity() / 100f);
 				shading = true;
 			}
 			// Shading follows zScaleFactor (gradients in the vertex shader):
