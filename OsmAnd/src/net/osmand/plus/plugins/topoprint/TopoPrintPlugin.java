@@ -4,6 +4,7 @@ import static net.osmand.aidlapi.OsmAndCustomizationConstants.MAP_CONTEXT_MENU_T
 import static net.osmand.aidlapi.OsmAndCustomizationConstants.PLUGIN_TOPOPRINT;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -85,6 +86,65 @@ public class TopoPrintPlugin extends OsmandPlugin {
 	private PrintMapButtonState printMapButtonState;
 	private PrintMapButton printMapButton;
 	private MapActivity printMapButtonActivity;
+
+	// ---- print generation job (app-scoped, survives activity recreation) ----
+
+	/** The running generation, if any. The dialog UI is a mere observer. */
+	private PrintMapTask activeTask;
+
+	// Progress snapshot, UI thread only: re-applied verbatim when a
+	// recreated activity re-attaches its dialog.
+	private String progressMessage;
+	private boolean progressLoadingStage;
+	private int progressTilesDone;
+	private int progressTilesTotal = -1;
+	private String progressActivityLine;
+
+	/** The progress dialog views of the activity whose window shows them. */
+	private ProgressViews progressViews;
+
+	/** Overwrite question parked while its window was destroyed. */
+	private PendingOverwrite pendingOverwrite;
+	private AlertDialog overwriteDialog;
+
+	/** A finished print with no window to present on yet. */
+	private PrintMapTask.Result pendingResult;
+	// Parameters/title of the running or parked-finished job — the result
+	// dialog may be shown by a recreated activity.
+	private PrintParameters runningParams;
+	private String runningLabel;
+
+	/** The activity that currently holds the print's orientation lock. */
+	private MapActivity orientationLockOwner;
+
+	/** Progress dialog views plus the host activity whose window shows them. */
+	private static final class ProgressViews {
+		final MapActivity host;
+		final AlertDialog dialog;
+		final TextView message;
+		final TextView activity;
+		final ProgressBar bar;
+
+		ProgressViews(MapActivity host, AlertDialog dialog,
+				TextView message, TextView activity, ProgressBar bar) {
+			this.host = host;
+			this.dialog = dialog;
+			this.message = message;
+			this.activity = activity;
+			this.bar = bar;
+		}
+	}
+
+	/** A file-overwrite question awaiting a decision across hosts. */
+	private static final class PendingOverwrite {
+		final List<? extends File> existing;
+		final PrintMapTask.OverwriteDecision decision;
+
+		PendingOverwrite(List<? extends File> existing, PrintMapTask.OverwriteDecision decision) {
+			this.existing = existing;
+			this.decision = decision;
+		}
+	}
 
 	public TopoPrintPlugin(OsmandApplication app) {
 		super(app);
@@ -328,31 +388,137 @@ public class TopoPrintPlugin extends OsmandPlugin {
 	}
 
 	private void startMapTask(@NonNull MapActivity mapActivity, @NonNull String label) {
+		// One generation at a time; a second call re-attaches the progress
+		// dialog of the running one instead of starting over.
+		if (activeTask != null) {
+			attachProgressDialog(mapActivity);
+			return;
+		}
 		PrintParameters params = getPrintParameters();
 		LatLon center = app.getOsmandMap().getMapView().getCurrentRotatedTileBox().getCenterLatLon();
 		File outputDir = getOutputDir();
+		runningParams = params;
+		runningLabel = label;
 
-		// Modal progress dialog: the map is frozen while the offscreen render
-		// owns the shared EGL renderer, so user interaction must be locked out.
-		// Cancelling (button or back) aborts the render at the next stage
-		// boundary and restores the map. The tile loading stage reports a
-		// determinate progress (done/total resources); other stages show an
-		// indeterminate bar.
-		final PrintMapTask[] taskHolder = new PrintMapTask[1];
-		@SuppressLint("InflateParams")
+		// The job is app-scoped and outlives any activity: the offscreen
+		// render owns its own EGL context, so rotation only swaps the window
+		// the progress dialog rides. The listener below therefore never
+		// touches a captured activity — it updates a snapshot that the
+		// currently attached dialog views reflect, and the recreated
+		// activity re-attaches in mapActivityCreate.
+		progressMessage = app.getString(R.string.topoprint_rendering);
+		progressLoadingStage = false;
+		progressTilesDone = 0;
+		progressTilesTotal = -1;
+		progressActivityLine = null;
+		PrintMapTask task = new PrintMapTask(app, params, center, label, outputDir,
+				new PrintMapTask.Listener() {
+					@Override
+					public void onProgress(@NonNull String message) {
+						// notifyProgress() always dispatches on the UI thread.
+						progressMessage = message;
+						progressLoadingStage = message.startsWith("Loading map tiles");
+						if (!progressLoadingStage) {
+							// A stage other than the tile loading replaces
+							// the main line and hides the calibration row.
+							progressActivityLine = null;
+						}
+						syncProgressViews();
+					}
+
+					@Override
+					public void onTileProgress(int done, int total) {
+						progressTilesDone = done;
+						progressTilesTotal = total;
+						syncProgressViews();
+					}
+
+					@Override
+					public void onActivity(@Nullable String value) {
+						progressActivityLine = value;
+						syncProgressViews();
+					}
+
+					@Override
+					public void onOverwriteQuery(@NonNull List<? extends File> existing,
+							@NonNull PrintMapTask.OverwriteDecision decision) {
+						// The query is parked in the job state and presented
+						// on whichever activity is alive; if its window dies
+						// while the dialog is up, the recreated activity
+						// re-asks instead of deciding on the user's behalf.
+						pendingOverwrite = new PendingOverwrite(existing, decision);
+						showParkedOverwriteDialog();
+					}
+
+					@Override
+					public void onCancelled() {
+						finishProgressUi(null);
+						Toast.makeText(app, R.string.topoprint_cancelled, Toast.LENGTH_SHORT).show();
+					}
+
+					@Override
+					public void onCompleted(@Nullable PrintMapTask.Result result) {
+						finishProgressUi(result);
+					}
+				});
+		activeTask = task;
+		attachProgressDialog(mapActivity);
+		new Thread(task::run, "TopoPrintGenerate").start();
+	}
+
+	@Override
+	public void mapActivityCreate(@NonNull MapActivity activity) {
+		super.mapActivityCreate(activity);
+		if (activeTask != null) {
+			// The previous activity died under a running print (rotation,
+			// backgrounding): re-show the modal progress dialog on the new
+			// window and keep the render going.
+			attachProgressDialog(activity);
+		} else if (pendingResult != null) {
+			PrintMapTask.Result result = pendingResult;
+			pendingResult = null;
+			showResultDialog(activity, runningParams, runningLabel, result);
+		}
+	}
+
+	@Override
+	public void mapActivityDestroy(@NonNull MapActivity activity) {
+		// The window is being torn down (rotation, backgrounding): detach
+		// the UI without touching it and WITHOUT cancelling — the render
+		// keeps running and the recreated activity re-attaches.
+		if (progressViews != null && progressViews.host == activity) {
+			progressViews = null;
+		}
+		overwriteDialog = null;
+	}
+
+	/**
+	 * Shows the modal progress dialog on the given activity, restoring the
+	 * current snapshot of the running generation.
+	 */
+	private void attachProgressDialog(@NonNull MapActivity mapActivity) {
+		// Drop a stale handle from the previous host (its destroy hook may
+		// not have fired yet).
+		progressViews = null;
+		// The offscreen render borrows the app's shared EGL renderer (that
+		// is why the map is frozen behind this modal dialog). An activity
+		// recreation would tear its window down and hand the renderer to
+		// the recreated map view mid-render — frames stop, the print fails
+		// and the new view can end up with a dead GL surface (observed as a
+		// black screen). Rotating a frozen, modal screen has no value: lock
+		// the orientation for the duration and release it when the job ends.
+		mapActivity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+		orientationLockOwner = mapActivity;
 		View content = LayoutInflater.from(UiUtilities.getThemedContext(mapActivity,
 				app.getDaynightHelper().isNightMode(ThemeUsageContext.OVER_MAP)))
 				.inflate(R.layout.topoprint_progress_dialog, null);
-		TextView messageView = content.findViewById(R.id.progress_message);
-		ProgressBar progressBar = content.findViewById(R.id.progress_bar);
-		messageView.setText(R.string.topoprint_rendering);
 		AlertDialog progress = new AlertDialog.Builder(UiUtilities.getThemedContext(mapActivity,
 				app.getDaynightHelper().isNightMode(ThemeUsageContext.OVER_MAP)))
 				.setTitle(R.string.topoprint_plugin_name)
 				.setView(content)
 				.setCancelable(true)
 				.setOnCancelListener(dialog -> {
-					PrintMapTask task = taskHolder[0];
+					PrintMapTask task = activeTask;
 					if (task != null) {
 						task.cancel();
 					}
@@ -362,117 +528,139 @@ public class TopoPrintPlugin extends OsmandPlugin {
 		progress.setCanceledOnTouchOutside(false);
 		progress.setButton(AlertDialog.BUTTON_NEGATIVE, app.getString(R.string.shared_string_cancel),
 				(dialog, which) -> {
-					PrintMapTask task = taskHolder[0];
+					PrintMapTask task = activeTask;
 					if (task != null) {
 						task.cancel();
 					}
 				});
 		progress.show();
+		progressViews = new ProgressViews(mapActivity, progress,
+				content.findViewById(R.id.progress_message),
+				content.findViewById(R.id.progress_activity),
+				content.findViewById(R.id.progress_bar));
+		syncProgressViews();
+		// An overwrite question that outlived its window is re-asked here.
+		showParkedOverwriteDialog();
+	}
 
-		// Progress-line state (UI thread only): during calibration the
-		// activity suffix arrives through onActivity and is appended to the
-		// next tile-progress line (the tile loop keeps reporting every
-		// poll tick, so the combined line refreshes continuously).
-		final String[] activity = {null};
+	/** Applies the job snapshot to the currently attached dialog views. */
+	private void syncProgressViews() {
+		ProgressViews views = progressViews;
+		if (views == null) {
+			return;
+		}
+		// The host may have been destroyed between callbacks (its destroy
+		// hook not fired yet): drop the handle instead of touching a dead
+		// window.
+		if (views.host.isDestroyed() || views.host.isFinishing()) {
+			progressViews = null;
+		}
+		views.message.setText(progressMessage);
+		if (progressActivityLine != null) {
+			views.activity.setText(progressActivityLine);
+			views.activity.setVisibility(View.VISIBLE);
+		} else {
+			views.activity.setVisibility(View.GONE);
+		}
+		if (!progressLoadingStage) {
+			// A stage without a tile dimension: spinning bar.
+			views.bar.setIndeterminate(true);
+		} else if (progressTilesTotal > 0) {
+			views.bar.setIndeterminate(false);
+			views.bar.setMax(progressTilesTotal);
+			views.bar.setProgress(Math.min(progressTilesDone, progressTilesTotal));
+		}
+	}
 
-		PrintMapTask task = new PrintMapTask(app, params, center, label, outputDir,
-				new PrintMapTask.Listener() {
-					@Override
-					public void onProgress(@NonNull String message) {
-						// notifyProgress() always dispatches on the UI thread.
-						// The tile-loading message already carries the
-						// activity suffix (appended by the renderer side);
-						// other stages replace the line outright and clear it.
-						if (!message.startsWith("Loading map tiles")) {
-							activity[0] = null;
-						}
-						messageView.setText(message);
-						if (!message.startsWith("Loading map tiles")) {
-							// A stage without a tile dimension: spinning bar.
-							progressBar.setIndeterminate(true);
-						}
-					}
+	/**
+	 * Ends the UI side of the generation: dismisses the attached dialog and
+	 * presents the result, or parks it for the next activity when no live
+	 * window exists (rotation gap, app backgrounded).
+	 */
+	private void finishProgressUi(@Nullable PrintMapTask.Result result) {
+		activeTask = null;
+		pendingOverwrite = null;
+		overwriteDialog = null;
+		if (result == null) {
+			// No result dialog follows (failed or cancelled): nothing takes
+			// over the lock, release it now. With a result the dialog keeps
+			// it until dismissed (showResultDialog).
+			releaseOrientationLock();
+		}
+		ProgressViews views = progressViews;
+		progressViews = null;
+		if (views != null && !views.host.isDestroyed() && !views.host.isFinishing()) {
+			try {
+				views.dialog.dismiss();
+			} catch (Throwable ignored) {
+				// The window is already gone — nothing to dismiss.
+			}
+			if (result != null) {
+				showResultDialog(views.host, runningParams, runningLabel, result);
+			} else {
+				Toast.makeText(app, R.string.topoprint_failed, Toast.LENGTH_LONG).show();
+			}
+		} else if (result != null) {
+			// No window to present on right now; mapActivityCreate of the
+			// recreated activity picks this up.
+			pendingResult = result;
+		} else {
+			Toast.makeText(app, R.string.topoprint_failed, Toast.LENGTH_LONG).show();
+		}
+	}
 
-					@Override
-					public void onTileProgress(int done, int total) {
-						if (total > 0) {
-							progressBar.setIndeterminate(false);
-							progressBar.setMax(total);
-							progressBar.setProgress(Math.min(done, total));
-						}
-					}
+	/** Presents the parked overwrite question on the current host, if any. */
+	private void showParkedOverwriteDialog() {
+		PendingOverwrite parked = pendingOverwrite;
+		ProgressViews views = progressViews;
+		if (parked == null || views == null || overwriteDialog != null) {
+			return;
+		}
+		StringBuilder names = new StringBuilder();
+		for (File f : parked.existing) {
+			if (names.length() > 0) {
+				names.append("\n");
+			}
+			names.append(f.getName());
+		}
+		overwriteDialog = new AlertDialog.Builder(UiUtilities.getThemedContext(views.host,
+						app.getDaynightHelper().isNightMode(ThemeUsageContext.OVER_MAP)))
+				.setTitle(R.string.topoprint_plugin_name)
+				.setMessage(names + "\n\n" + app.getString(R.string.shared_string_replace) + "?")
+				.setCancelable(false)
+				.setPositiveButton(R.string.shared_string_replace, (d, which) -> decideOverwrite(true))
+				.setNegativeButton(R.string.shared_string_cancel, (d, which) -> decideOverwrite(false))
+				.show();
+	}
 
-					@Override
-					public void onActivity(@Nullable String value) {
-						// Just record: the tile loop's next reportProgress()
-						// call appends it to the carrier line. The immediate
-						// append keeps feedback instant when tiles are idle.
-						activity[0] = value;
-						if (value != null) {
-							messageView.setText(messageView.getText() + " · " + value);
-						}
-					}
+	private void decideOverwrite(boolean overwrite) {
+		PendingOverwrite parked = pendingOverwrite;
+		overwriteDialog = null;
+		pendingOverwrite = null;
+		if (parked != null) {
+			parked.decision.onDecision(overwrite);
+		}
+	}
 
-					@Override
-					public void onOverwriteQuery(@NonNull List<? extends File> existing,
-							@NonNull PrintMapTask.OverwriteDecision decision) {
-						// Delivered on the UI thread. If the activity died
-						// during the render, decline and release the task's
-						// latch instead of showing a dialog on a dead token.
-						if (mapActivity.isDestroyed() || mapActivity.isFinishing()) {
-							decision.onDecision(false);
-							return;
-						}
-						StringBuilder names = new StringBuilder();
-						for (File f : existing) {
-							if (names.length() > 0) {
-								names.append("\n");
-							}
-							names.append(f.getName());
-						}
-						new AlertDialog.Builder(UiUtilities.getThemedContext(mapActivity,
-										app.getDaynightHelper().isNightMode(ThemeUsageContext.OVER_MAP)))
-								.setTitle(R.string.topoprint_plugin_name)
-								.setMessage(names + "\n\n" + app.getString(R.string.shared_string_replace) + "?")
-								.setCancelable(false)
-								.setPositiveButton(R.string.shared_string_replace,
-										(d, which) -> decision.onDecision(true))
-								.setNegativeButton(R.string.shared_string_cancel,
-										(d, which) -> decision.onDecision(false))
-								.show();
-					}
-
-					@Override
-					public void onCancelled() {
-						progress.dismiss();
-						Toast.makeText(app, R.string.topoprint_cancelled, Toast.LENGTH_SHORT).show();
-					}
-
-					@Override
-					public void onCompleted(@Nullable PrintMapTask.Result result) {
-						progress.dismiss();
-						// The render outlives configuration changes and
-						// backgrounding: showing a dialog on a destroyed
-						// activity's token crashes with BadTokenException.
-						if (mapActivity.isDestroyed() || mapActivity.isFinishing()) {
-							return;
-						}
-						if (result != null) {
-							showResultDialog(mapActivity, params, label, result);
-						} else {
-							Toast.makeText(app, R.string.topoprint_failed, Toast.LENGTH_LONG).show();
-						}
-					}
-				});
-		// Publish the task only now that it exists: the cancel listeners above
-		// read taskHolder[0], which was still empty when the dialog was built
-		// (the task is created after progress.show()).
-		taskHolder[0] = task;
-		new Thread(task::run, "TopoPrintGenerate").start();
+	/** Releases the print's orientation lock, if a live host still holds it. */
+	private void releaseOrientationLock() {
+		MapActivity locked = orientationLockOwner;
+		orientationLockOwner = null;
+		if (locked != null && !locked.isDestroyed() && !locked.isFinishing()) {
+			locked.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+		}
 	}
 
 	private void showResultDialog(@NonNull MapActivity mapActivity, @NonNull PrintParameters params,
 	                              @NonNull String label, @NonNull PrintMapTask.Result result) {
+		// The render's orientation lock must outlive the progress dialog:
+		// releasing it the moment the render ends would let a pending
+		// physical rotation recreate the activity right under the freshly
+		// shown dialog and lose it. Arming here is a no-op while the render
+		// lock is still held, and it covers the recreated-activity path
+		// (result parked, presented on the new host).
+		orientationLockOwner = mapActivity;
+		mapActivity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LOCKED);
 		boolean hasPng = result.getPngFile().isFile();
 		StringBuilder message = new StringBuilder();
 		message.append(app.getString(R.string.topoprint_saved_to,
@@ -499,7 +687,12 @@ public class TopoPrintPlugin extends OsmandPlugin {
 					PrintExportHelper.shareFile(mapActivity, result.getSvgFile(), "image/svg+xml"));
 			builder.setNegativeButton(R.string.shared_string_close, null);
 		}
-		builder.show();
+		AlertDialog dialog = builder.create();
+		// The user is done with the print flow only when this dialog goes
+		// away — that, not the render end, is the point to let the screen
+		// rotate again.
+		dialog.setOnDismissListener(d -> releaseOrientationLock());
+		dialog.show();
 	}
 
 	private static double parseCustomDim(String value) {
