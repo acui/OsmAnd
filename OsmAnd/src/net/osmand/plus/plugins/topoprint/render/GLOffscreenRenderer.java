@@ -703,10 +703,15 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 			int lastReportedPending = -1;
 			long lastReportedFrameId = -1;
 			while (!isCancelled() && SystemClock.uptimeMillis() < deadline) {
-				IMapRenderer.ProgressSnapshot snapshot = offscreenView.getProgressSnapshot();
-				if (snapshot == null) {
-					break;
-				}
+					IMapRenderer.ProgressSnapshot snapshot = offscreenView.getProgressSnapshot();
+					if (snapshot == null) {
+						// No renderer of our own any more (handed over /
+						// released): nothing to wait for here, and the
+						// caller's gates will fail loudly on the next
+						// raycast anyway.
+						Log.w(TAG, "render progress: view lost its renderer — stopping the wait");
+						break;
+					}
 				try {
 					if (snapshot.getIdle() && snapshot.getPendingResources() == 0
 							&& snapshot.getPendingRequestTasks() == 0
@@ -733,12 +738,9 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 					renderProgressTotalMax = Math.max(renderProgressTotalMax, batchTotal);
 					reportTileProgress(renderProgressDoneMax, renderProgressTotalMax);
 					if (pending != lastReportedPending || frameId != lastReportedFrameId) {
-						String activitySuffix =
-								progressActivity == null ? "" : " · " + progressActivity;
 						reportProgress(R.string.topoprint_progress_tiles_pending,
 								renderProgressDoneMax, renderProgressTotalMax,
-								Math.max(renderProgressTotalMax - renderProgressDoneMax, 0),
-								activitySuffix);
+								Math.max(renderProgressTotalMax - renderProgressDoneMax, 0));
 						Log.i(TAG, "render progress: " + pending + " batch-pending, "
 								+ renderProgressDoneMax + "/" + renderProgressTotalMax
 								+ " session (frame " + frameId + ")");
