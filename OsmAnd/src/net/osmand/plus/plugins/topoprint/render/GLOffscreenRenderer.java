@@ -15,6 +15,7 @@ import net.osmand.core.android.MapRendererContext;
 import net.osmand.core.android.MapRendererView;
 import net.osmand.core.android.MapRendererView.MapRendererViewListener;
 import net.osmand.core.jni.ElevationConfiguration;
+import net.osmand.core.jni.IMapRenderer;
 import net.osmand.core.jni.PointI;
 import net.osmand.core.jni.ZoomLevel;
 import net.osmand.data.LatLon;
@@ -42,6 +43,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -607,6 +609,110 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 	}
 
 	private void waitForStable(long deadline) {
+		// Authoritative path: the core reports quantified progress (resource
+		// counts, work queues) and pushes an idle-transition event at frame
+		// end — a completed batch is a measurement, not a guess.
+		if (waitForStableViaProgressApi(deadline)) {
+			return;
+		}
+		// Fallback for a core without the progress API: frame-id + isIdle
+		// polling with a quiet window.
+		waitForStableViaPolling(deadline);
+	}
+
+	/**
+	 * Waits for render completion via the core progress API. Returns true
+	 * when a settled state was observed (snapshot: idle, no pending
+	 * resources, empty work queues), false when the API is unavailable
+	 * (older core) or the deadline ran out — the caller falls back to the
+	 * polling heuristic in the latter case too, to keep one exit contract.
+	 */
+	private boolean waitForStableViaProgressApi(long deadline) {
+		// A plain monitor flag instead of a CountDownLatch: the flag is
+		// re-armed after every wait, so a transition that arrives while the
+		// snapshot still shows pending work wakes the NEXT wait too — a
+		// one-shot latch would leave the loop busy-spinning on await(0).
+		final Object idleWakeLock = new Object();
+		final AtomicBoolean idleWake = new AtomicBoolean(false);
+		try {
+			offscreenView.setOnIdleStateChangedListener(isIdle -> {
+				// Render thread. Registering re-baselines in the core, so
+				// this fires only for transitions after the registration —
+				// a renderer that is already idle and stays idle reports
+				// nothing, which the snapshot probe below covers.
+				if (isIdle) {
+					idleWake.set(true);
+					synchronized (idleWakeLock) {
+						idleWakeLock.notifyAll();
+					}
+				}
+			});
+		} catch (Throwable e) {
+			// NoSuchMethodError/NoClassDefFoundError with an older core AAR,
+			// or any binding surprise — degrade to the polling heuristic.
+			Log.i(TAG, "render progress API unavailable (" + e.getClass().getSimpleName()
+					+ ") — using the frame-id heuristic");
+			return false;
+		}
+		boolean settled = false;
+		try {
+			int lastReportedPending = -1;
+			long lastReportedFrameId = -1;
+			while (!isCancelled() && SystemClock.uptimeMillis() < deadline) {
+				IMapRenderer.ProgressSnapshot snapshot = offscreenView.getProgressSnapshot();
+				if (snapshot == null) {
+					break;
+				}
+				try {
+					if (snapshot.getIdle() && snapshot.getPendingResources() == 0
+							&& snapshot.getPendingRequestTasks() == 0
+							&& snapshot.getDispatcherQueueSize() == 0) {
+						settled = true;
+						break;
+					}
+					// Real progress: pending resources drain towards zero;
+					// report whenever either dimension changes.
+					int pending = snapshot.getPendingResources();
+					long frameId = snapshot.getFrameId();
+					if (pending != lastReportedPending || frameId != lastReportedFrameId) {
+						reportProgress(R.string.topoprint_progress_tiles_pending,
+								Math.max(pending, 0));
+						Log.i(TAG, "render progress: " + pending + " resources pending (frame "
+								+ frameId + ")");
+						lastReportedPending = pending;
+						lastReportedFrameId = frameId;
+					}
+				} finally {
+					snapshot.delete();
+				}
+				// Wake on the idle transition, but re-check the snapshot
+				// periodically anyway: the snapshot is the authority, the
+				// event is just a prompt wake-up (re-armed after every wait
+				// so a transition during pending work wakes the next wait).
+				synchronized (idleWakeLock) {
+					if (!idleWake.get()) {
+						idleWakeLock.wait(FRAME_POLL_MS);
+					}
+					idleWake.set(false);
+				}
+			}
+		} catch (Throwable e) {
+			Log.i(TAG, "render progress API failed (" + e.getClass().getSimpleName()
+					+ ") — using the frame-id heuristic");
+			return false;
+		} finally {
+			if (offscreenView != null) {
+				offscreenView.setOnIdleStateChangedListener(null);
+			}
+		}
+		if (!settled && offscreenView != null && !offscreenView.isIdle()) {
+			Log.w(TAG, "waitForStable(progress api): deadline hit while not idle — "
+					+ "proceeding with a possibly incomplete map");
+		}
+		return settled;
+	}
+
+	private void waitForStableViaPolling(long deadline) {
 		int lastReported = -1;
 		long stableSince = 0;
 		String lastReason = null;
@@ -1012,6 +1118,14 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		// from now on do it for the live screen density again.
 		TopoPrintPlugin.setPrintRenderScale(1.0f);
 		if (offscreenView != null) {
+			// Defence in depth: waitForStable's finally normally unregisters
+			// the idle listener, but a bail-out that skips it must not let
+			// the callback ride the renderer hand-back into the live map.
+			try {
+				offscreenView.setOnIdleStateChangedListener(null);
+			} catch (Throwable e) {
+				Log.w(TAG, "restore: clearing the idle listener failed", e);
+			}
 			if (listenerAttached) {
 				// MapRendererView.removeListener() locks on its _mapRenderer
 				// field, which is null when setupRenderer never completed —
