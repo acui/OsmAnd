@@ -118,6 +118,24 @@ public class OffscreenMapRenderer {
 	/** Optional stage reporter; implementations run on the UI thread. */
 	public interface ProgressListener {
 		void onProgress(@NonNull String message);
+
+		/**
+		 * Tile-level render progress, delivered on the UI thread alongside
+		 * the stage messages. {@code total} is the number of managed
+		 * resources for the print viewport; {@code done} counts the ones
+		 * already uploaded or known-unavailable, so it grows monotonically
+		 * towards {@code total} within one load phase. Only the loading
+		 * stage reports it; a -1/-1 pair resets the bar for other stages.
+		 */
+		default void onTileProgress(int done, int total) {
+		}
+
+		/**
+		 * Current calibration activity ("calibrating scale (round 2)"),
+		 * shown as a suffix on the tile progress line; null clears it.
+		 */
+		default void onActivity(@Nullable String activity) {
+		}
 	}
 
 	/**

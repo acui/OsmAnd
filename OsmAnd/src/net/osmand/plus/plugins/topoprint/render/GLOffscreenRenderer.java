@@ -138,6 +138,18 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 	 * "Null reference used for synchronization".
 	 */
 	private boolean listenerAttached;
+
+	// Session-wide tile-load progress maxima: the snapshot's resource set
+	// grows/changes per batch and per calibration round, so raw done/total
+	// oscillates — the maxima keep the bar and the "N remaining" count
+	// monotone for the whole print.
+	private int renderProgressDoneMax;
+	private int renderProgressTotalMax;
+
+	// Current calibration activity ("calibrating the map scale (round 2)"),
+	// appended to the tile progress line; set by setProgressActivity.
+	@Nullable
+	private volatile String progressActivity;
 	/** Last fractional zoom passed to applyFractionalZoom — the calibration's reference. */
 	private double lastTargetFractionalZoom;
 	private volatile boolean frameReady;
@@ -175,6 +187,35 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		String message = args.length == 0
 				? app.getString(resId) : app.getString(resId, args);
 		app.runInUIThread(() -> listener.onProgress(message));
+		// Non-loading stages have no tile dimension — reset the progress bar.
+		app.runInUIThread(() -> listener.onTileProgress(-1, -1));
+	}
+
+	/**
+	 * Sets the current calibration activity, shown as a suffix on the tile
+	 * progress line (one stable line instead of flashing separate stages).
+	 * Pass {@code null} to clear.
+	 */
+	private void setProgressActivity(@Nullable String activity) {
+		progressActivity = activity;
+		OffscreenMapRenderer.ProgressListener listener = progress;
+		if (listener == null) return;
+		app.runInUIThread(() -> listener.onActivity(activity));
+	}
+
+	private String getString(int resId, @Nullable Object... args) {
+		return args.length == 0 ? app.getString(resId) : app.getString(resId, args);
+	}
+
+	/**
+	 * Reports the tile-level load progress from the progress-API snapshot.
+	 * {@code done} = uploaded + unavailable (completed), {@code total} =
+	 * all managed resources; both monotonic within one load phase.
+	 */
+	private void reportTileProgress(int done, int total) {
+		OffscreenMapRenderer.ProgressListener listener = progress;
+		if (listener == null || total <= 0) return;
+		app.runInUIThread(() -> listener.onTileProgress(done, total));
 	}
 
 	private void step1CreateContext() {
@@ -509,6 +550,7 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		//    requested frame (≤1%).
 		double finalRatio = 1.0;
 		for (int round = 0; round < 3; round++) {
+			setProgressActivity(getString(R.string.topoprint_progress_zoom_round, round + 1));
 			Double ratio = measureCoverageRatioOnUi();
 			Log.i(TAG, "zoom calibration round " + round + ": ratio=" + ratio);
 			if (ratio == null || Math.abs(ratio - 1.0) <= ZOOM_TOLERANCE_RATIO) {
@@ -532,6 +574,7 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		//    centre and slide the target by the observed 31-space offset until
 		//    the requested centre really sits at the middle of the raster.
 		for (int round = 0; round < 3; round++) {
+			setProgressActivity(getString(R.string.topoprint_progress_center_round, round + 1));
 			double driftMeters = calibrateCenterOnUi();
 			Log.i(TAG, "center calibration round " + round + ": driftMeters=" + driftMeters);
 			if (driftMeters <= centerToleranceMeters()) {
@@ -548,6 +591,7 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 		//    to alternate between two camera states (the corrected one and one
 		//    ~1.5 km off) on consecutive raycasts, so the gate samples several
 		//    times and only captures in a verified window.
+		setProgressActivity(null);
 		final double verifiedRatio = finalRatio;
 		Log.i(TAG, "calibration finished: verifiedRatio=" + verifiedRatio);
 		app.runInUIThread(() -> captureNow(0));
@@ -667,18 +711,37 @@ public class GLOffscreenRenderer implements MapRendererViewListener {
 					if (snapshot.getIdle() && snapshot.getPendingResources() == 0
 							&& snapshot.getPendingRequestTasks() == 0
 							&& snapshot.getDispatcherQueueSize() == 0) {
+						// Fully settled: fill the session bar to its end.
 						settled = true;
+						reportTileProgress(renderProgressTotalMax, renderProgressTotalMax);
 						break;
 					}
-					// Real progress: pending resources drain towards zero;
-					// report whenever either dimension changes.
+					// The snapshot's resource set GROWS as batches load (each
+					// loaded batch pulls in neighbours) and is REPLACED on
+					// every camera nudge (calibration rounds change the
+					// viewport). Raw done/total therefore oscillates — track
+					// session-wide maxima instead (instance fields: they span
+					// all waitForStable invocations of this print): the bar
+					// only ever fills, and "N remaining" is one grand total
+					// rather than a per-batch count.
 					int pending = snapshot.getPendingResources();
+					int batchDone = snapshot.getUploadedResources()
+							+ snapshot.getUnavailableResources();
+					int batchTotal = snapshot.getTotalResources();
 					long frameId = snapshot.getFrameId();
+					renderProgressDoneMax = Math.max(renderProgressDoneMax, batchDone);
+					renderProgressTotalMax = Math.max(renderProgressTotalMax, batchTotal);
+					reportTileProgress(renderProgressDoneMax, renderProgressTotalMax);
 					if (pending != lastReportedPending || frameId != lastReportedFrameId) {
+						String activitySuffix =
+								progressActivity == null ? "" : " · " + progressActivity;
 						reportProgress(R.string.topoprint_progress_tiles_pending,
-								Math.max(pending, 0));
-						Log.i(TAG, "render progress: " + pending + " resources pending (frame "
-								+ frameId + ")");
+								renderProgressDoneMax, renderProgressTotalMax,
+								Math.max(renderProgressTotalMax - renderProgressDoneMax, 0),
+								activitySuffix);
+						Log.i(TAG, "render progress: " + pending + " batch-pending, "
+								+ renderProgressDoneMax + "/" + renderProgressTotalMax
+								+ " session (frame " + frameId + ")");
 						lastReportedPending = pending;
 						lastReportedFrameId = frameId;
 					}

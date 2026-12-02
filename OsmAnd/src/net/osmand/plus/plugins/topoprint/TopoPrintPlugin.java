@@ -4,11 +4,15 @@ import static net.osmand.aidlapi.OsmAndCustomizationConstants.MAP_CONTEXT_MENU_T
 import static net.osmand.aidlapi.OsmAndCustomizationConstants.PLUGIN_TOPOPRINT;
 
 import android.content.Context;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
+import android.annotation.SuppressLint;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
@@ -331,12 +335,21 @@ public class TopoPrintPlugin extends OsmandPlugin {
 		// Modal progress dialog: the map is frozen while the offscreen render
 		// owns the shared EGL renderer, so user interaction must be locked out.
 		// Cancelling (button or back) aborts the render at the next stage
-		// boundary and restores the map.
+		// boundary and restores the map. The tile loading stage reports a
+		// determinate progress (done/total resources); other stages show an
+		// indeterminate bar.
 		final PrintMapTask[] taskHolder = new PrintMapTask[1];
+		@SuppressLint("InflateParams")
+		View content = LayoutInflater.from(UiUtilities.getThemedContext(mapActivity,
+				app.getDaynightHelper().isNightMode(ThemeUsageContext.OVER_MAP)))
+				.inflate(R.layout.topoprint_progress_dialog, null);
+		TextView messageView = content.findViewById(R.id.progress_message);
+		ProgressBar progressBar = content.findViewById(R.id.progress_bar);
+		messageView.setText(R.string.topoprint_rendering);
 		AlertDialog progress = new AlertDialog.Builder(UiUtilities.getThemedContext(mapActivity,
 				app.getDaynightHelper().isNightMode(ThemeUsageContext.OVER_MAP)))
 				.setTitle(R.string.topoprint_plugin_name)
-				.setMessage(R.string.topoprint_rendering)
+				.setView(content)
 				.setCancelable(true)
 				.setOnCancelListener(dialog -> {
 					PrintMapTask task = taskHolder[0];
@@ -356,12 +369,48 @@ public class TopoPrintPlugin extends OsmandPlugin {
 				});
 		progress.show();
 
+		// Progress-line state (UI thread only): during calibration the
+		// activity suffix arrives through onActivity and is appended to the
+		// next tile-progress line (the tile loop keeps reporting every
+		// poll tick, so the combined line refreshes continuously).
+		final String[] activity = {null};
+
 		PrintMapTask task = new PrintMapTask(app, params, center, label, outputDir,
 				new PrintMapTask.Listener() {
 					@Override
 					public void onProgress(@NonNull String message) {
-						// notifyProgress() always dispatches on the UI thread
-						progress.setMessage(message);
+						// notifyProgress() always dispatches on the UI thread.
+						// The tile-loading message already carries the
+						// activity suffix (appended by the renderer side);
+						// other stages replace the line outright and clear it.
+						if (!message.startsWith("Loading map tiles")) {
+							activity[0] = null;
+						}
+						messageView.setText(message);
+						if (!message.startsWith("Loading map tiles")) {
+							// A stage without a tile dimension: spinning bar.
+							progressBar.setIndeterminate(true);
+						}
+					}
+
+					@Override
+					public void onTileProgress(int done, int total) {
+						if (total > 0) {
+							progressBar.setIndeterminate(false);
+							progressBar.setMax(total);
+							progressBar.setProgress(Math.min(done, total));
+						}
+					}
+
+					@Override
+					public void onActivity(@Nullable String value) {
+						// Just record: the tile loop's next reportProgress()
+						// call appends it to the carrier line. The immediate
+						// append keeps feedback instant when tiles are idle.
+						activity[0] = value;
+						if (value != null) {
+							messageView.setText(messageView.getText() + " · " + value);
+						}
 					}
 
 					@Override

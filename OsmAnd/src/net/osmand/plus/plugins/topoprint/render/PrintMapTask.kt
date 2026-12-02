@@ -45,6 +45,15 @@ class PrintMapTask(
 		/** Progress message, delivered on the UI thread. */
 		fun onProgress(message: String)
 
+		/**
+		 * Tile-level load progress, delivered on the UI thread. A -1 total
+		 * resets the determinate bar (non-loading stage).
+		 */
+		fun onTileProgress(done: Int, total: Int) {}
+
+		/** Calibration activity suffix for the progress line; null clears. */
+		fun onActivity(activity: String?) {}
+
 		/** Delivered on the UI thread; null on failure. */
 		fun onCompleted(result: Result?)
 
@@ -143,7 +152,19 @@ class PrintMapTask(
 
 		renderer.render(params, center,
 			geometry.rotatedCoverageWidthMeters, geometry.rotatedCoverageHeightMeters,
-			{ message -> notifyProgress(message) }) { renderResult ->
+			object : OffscreenMapRenderer.ProgressListener {
+				override fun onProgress(message: String) {
+					notifyProgress(message)
+				}
+
+				override fun onTileProgress(done: Int, total: Int) {
+					notifyTileProgress(done, total)
+				}
+
+				override fun onActivity(activity: String?) {
+					notifyActivity(activity)
+				}
+			}) { renderResult ->
 			if (cancelled) {
 				// The user cancelled while the render was running: discard the
 				// result and report cancellation instead of failure.
@@ -307,6 +328,14 @@ class PrintMapTask(
 
 	private fun notifyProgress(message: String) {
 		app.runInUIThread { listener.onProgress(message) }
+	}
+
+	private fun notifyTileProgress(done: Int, total: Int) {
+		app.runInUIThread { listener.onTileProgress(done, total) }
+	}
+
+	private fun notifyActivity(activity: String?) {
+		app.runInUIThread { listener.onActivity(activity) }
 	}
 
 	private fun complete(result: Result?) {
