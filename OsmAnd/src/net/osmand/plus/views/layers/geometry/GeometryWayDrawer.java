@@ -20,6 +20,7 @@ import net.osmand.PlatformUtil;
 import net.osmand.core.jni.*;
 import net.osmand.data.RotatedTileBox;
 import net.osmand.plus.OsmandApplication;
+import net.osmand.plus.plugins.topoprint.TopoPrintPlugin;
 import net.osmand.plus.track.Gpx3DLinePositionType;
 import net.osmand.plus.track.Gpx3DVisualizationType;
 import net.osmand.plus.utils.NativeUtilities;
@@ -88,7 +89,12 @@ public class GeometryWayDrawer<T extends GeometryWayContext> {
 
 	public static float getVectorLineScale(@NonNull Context context) {
 		OsmandApplication app = (OsmandApplication) context.getApplicationContext();
-		return VECTOR_LINE_SCALE_COEF + (1 - app.getOsmandMap().getCarDensityScaleCoef()) * VECTOR_LINE_SCALE_COEF;
+		// During a print render the raster is supersampled relative to the
+		// screen; the geometry lines (GPX tracks, routes) must scale by the
+		// same factor the print presentation scales style strokes, or they
+		// come out too thin on paper.
+		return (VECTOR_LINE_SCALE_COEF + (1 - app.getOsmandMap().getCarDensityScaleCoef()) * VECTOR_LINE_SCALE_COEF)
+				* TopoPrintPlugin.getPrintRenderScale();
 	}
 
 	public void drawArrowsOverPath(@NonNull Canvas canvas, @NonNull RotatedTileBox tb, List<GeometryWayPoint> points, double distPixToFinish) {
