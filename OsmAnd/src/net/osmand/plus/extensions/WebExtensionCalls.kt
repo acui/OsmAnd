@@ -160,24 +160,34 @@ class WebExtensionCalls(
 		val east = a.getDouble("east")
 		val width = a.getInt("width")
 		val height = a.getInt("height")
-		if (width <= 0 || height <= 0 || width > MAX_RENDER_SIDE || height > MAX_RENDER_SIDE
-			|| east <= west || north <= south) {
-			host.resolve(id, null, "bad box or size (max $MAX_RENDER_SIDE px per side)")
+		if (width <= 0 || height <= 0 || east <= west || north <= south) {
+			host.resolve(id, null, "bad box or size")
 			return
 		}
 		val centerLat = (north + south) / 2.0
 		val centerLon = (west + east) / 2.0
-		val widthMeters = MapUtils.getDistance(centerLat, west, centerLat, east)
-		val heightMeters = MapUtils.getDistance(north, centerLon, south, centerLon)
+		val frameWidthMeters = MapUtils.getDistance(centerLat, west, centerLat, east)
+		val frameHeightMeters = MapUtils.getDistance(north, centerLon, south, centerLon)
+		// 10% overscan: the raster covers more ground than the requested
+		// frame, and the capture gate only requires the frame — the zoom
+		// calibration converges onto the coverage target with a small
+		// residual, which must not be able to fail the gate. Pixel size is
+		// scaled by the same factor, so the ground resolution is unchanged.
+		val widthMeters = frameWidthMeters * RENDER_OVERSCAN
+		val heightMeters = frameHeightMeters * RENDER_OVERSCAN
+		val widthPx = Math.round(width * RENDER_OVERSCAN).toInt()
+		val heightPx = Math.round(height * RENDER_OVERSCAN).toInt()
 		val options = TerrainOffscreenRenderer.TerrainOptions(
 			terrain.optDouble("exaggeration", Double.NaN).takeUnless { it.isNaN() }?.toFloat(),
 			terrain.optDouble("shadows", Double.NaN).takeUnless { it.isNaN() }?.toFloat(),
 			terrain.optBoolean("disabled", false)
 		)
 		val request = TerrainOffscreenRenderer.Request(
-			LatLon(centerLat, centerLon), widthMeters, heightMeters, width, height,
+			LatLon(centerLat, centerLon), widthMeters, heightMeters, widthPx, heightPx,
 			a.optBoolean("spherical", true)
 		)
+		request.frameWidthMeters = frameWidthMeters
+		request.frameHeightMeters = frameHeightMeters
 		request.symbolsScale = a.optDouble("symbolsScale", 1.0).toFloat()
 		request.terrain = options
 		val start = System.currentTimeMillis()
@@ -241,8 +251,13 @@ class WebExtensionCalls(
 		private val LOG = PlatformUtil.getLog(WebExtensionCalls::class.java)
 
 		const val JS_INTERFACE = "OsmAndHost"
-		/** Raster side cap shared by both render backends. */
-		private const val MAX_RENDER_SIDE = 4096
+		/**
+		 * Terrain renders overscan the requested box by this factor: the
+		 * zoom calibration converges onto the coverage target with a small
+		 * residual, and a raster that only just fits the frame would fail
+		 * the capture gate on rounding alone.
+		 */
+		private const val RENDER_OVERSCAN = 1.1
 
 		val API_JS = """
 			(function () {
