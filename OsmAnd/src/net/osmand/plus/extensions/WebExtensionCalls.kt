@@ -3,15 +3,20 @@ package net.osmand.plus.extensions
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.hardware.GeomagneticField
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import net.osmand.PlatformUtil
+import net.osmand.data.LatLon
 import net.osmand.plus.utils.AndroidUtils
+import net.osmand.util.MapUtils
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
@@ -119,16 +124,93 @@ class WebExtensionCalls(
 	}
 
 	private fun renderMap(a: JSONObject, id: String) {
+		val name = "render_${renderCounter.incrementAndGet()}.png"
+		val out = File(host.outDir, name)
+		// {terrain: {...}} switches to the v2 GL backend (terrain + georef corners).
+		val terrain = a.optJSONObject("terrain")
+		if (terrain != null) {
+			renderMapTerrain(a, terrain, out, id)
+			return
+		}
 		val density = a.optDouble("density", 2.0).toFloat()
 		val mapDensity = a.optDouble("mapDensity", density.toDouble()).toFloat()
-		val name = "render_${renderCounter.incrementAndGet()}.png"
 		OffscreenMapRenderer(app).render(
 			a.getDouble("north"), a.getDouble("south"), a.getDouble("west"), a.getDouble("east"),
-			a.getInt("width"), a.getInt("height"), density, mapDensity, File(host.outDir, name)
+			a.getInt("width"), a.getInt("height"), density, mapDensity, out
 		) { result, error ->
 			host.resolve(id, result?.put("url", "${WebExtensionFragment.OUT_PATH}$name"), error)
 		}
 	}
+
+	/**
+	 * v2 terrain render through the core OpenGL engine: the box is rasterized
+	 * with terrain exaggeration and shadows (the live map's elevation stack),
+	 * and the result carries the true lat/lon of the raster corners (raycast
+	 * georef) so the extension can compose exact-gridded sheets.
+	 *
+	 * Options: `{north, south, west, east, width, height, density?, density?}`,
+	 * `symbolsScale?` (label size override), `spherical?` (default true),
+	 * `terrain?`: `{exaggeration?, shadows? (0-100), disabled?}` — omitted
+	 * fields follow the app's terrain settings.
+	 */
+	private fun renderMapTerrain(a: JSONObject, terrain: JSONObject, out: File, id: String) {
+		val north = a.getDouble("north")
+		val south = a.getDouble("south")
+		val west = a.getDouble("west")
+		val east = a.getDouble("east")
+		val width = a.getInt("width")
+		val height = a.getInt("height")
+		if (width <= 0 || height <= 0 || width > MAX_RENDER_SIDE || height > MAX_RENDER_SIDE
+			|| east <= west || north <= south) {
+			host.resolve(id, null, "bad box or size (max $MAX_RENDER_SIDE px per side)")
+			return
+		}
+		val centerLat = (north + south) / 2.0
+		val centerLon = (west + east) / 2.0
+		val widthMeters = MapUtils.getDistance(centerLat, west, centerLat, east)
+		val heightMeters = MapUtils.getDistance(north, centerLon, south, centerLon)
+		val options = TerrainOffscreenRenderer.TerrainOptions(
+			terrain.optDouble("exaggeration", Double.NaN).takeUnless { it.isNaN() }?.toFloat(),
+			terrain.optDouble("shadows", Double.NaN).takeUnless { it.isNaN() }?.toFloat(),
+			terrain.optBoolean("disabled", false)
+		)
+		val request = TerrainOffscreenRenderer.Request(
+			LatLon(centerLat, centerLon), widthMeters, heightMeters, width, height,
+			a.optBoolean("spherical", true)
+		)
+		request.symbolsScale = a.optDouble("symbolsScale", 1.0).toFloat()
+		request.terrain = options
+		val start = System.currentTimeMillis()
+		TerrainOffscreenRenderer(app, request, null, { result ->
+			if (result == null) {
+				host.resolve(id, null, "terrain render failed " +
+						"(interrupted, exceeds the memory budget, or no verified capture)")
+				return@TerrainOffscreenRenderer
+			}
+			try {
+				FileOutputStream(out).use { result.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+				val g = result.georef
+				val corners = JSONArray()
+					.put(cornerLatLon(g.topLeft))
+					.put(cornerLatLon(g.topRight))
+					.put(cornerLatLon(g.bottomRight))
+					.put(cornerLatLon(g.bottomLeft))
+				val json = JSONObject()
+					.put("width", g.widthPx)
+					.put("height", g.heightPx)
+					.put("corners", corners)
+					.put("ms", System.currentTimeMillis() - start)
+					.put("url", "${WebExtensionFragment.OUT_PATH}${out.name}")
+				host.resolve(id, json, null)
+			} catch (e: Exception) {
+				LOG.error("Failed to save terrain render", e)
+				host.resolve(id, null, e.message)
+			}
+		}, { false }).start()
+	}
+
+	private fun cornerLatLon(point: LatLon): JSONObject =
+		JSONObject().put("lat", point.latitude).put("lon", point.longitude)
 
 	private fun share(a: JSONObject, id: String) {
 		val file = File(a.getString("path"))
@@ -159,6 +241,8 @@ class WebExtensionCalls(
 		private val LOG = PlatformUtil.getLog(WebExtensionCalls::class.java)
 
 		const val JS_INTERFACE = "OsmAndHost"
+		/** Raster side cap shared by both render backends. */
+		private const val MAX_RENDER_SIDE = 4096
 
 		val API_JS = """
 			(function () {

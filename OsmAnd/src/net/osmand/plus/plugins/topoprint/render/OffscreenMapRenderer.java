@@ -10,8 +10,11 @@ import androidx.annotation.Nullable;
 import net.osmand.data.LatLon;
 import net.osmand.data.RotatedTileBox;
 import net.osmand.plus.OsmandApplication;
+import net.osmand.plus.extensions.TerrainOffscreenRenderer;
+import net.osmand.plus.plugins.PluginsHelper;
 import net.osmand.plus.plugins.topoprint.MapProjection;
 import net.osmand.plus.plugins.topoprint.PrintParameters;
+import net.osmand.plus.plugins.topoprint.TopoPrintPlugin;
 import net.osmand.plus.views.corenative.NativeCoreContext;
 import net.osmand.plus.render.MapRenderRepositories;
 import net.osmand.plus.resources.ResourceManager;
@@ -158,9 +161,48 @@ public class OffscreenMapRenderer {
 			return;
 		}
 		if (app.useOpenGlRenderer() && NativeCoreContext.getMapRendererContext() != null) {
-			// The whole GL lifecycle runs on the dedicated TopoPrintGL thread.
-			GLOffscreenRenderer glRenderer = new GLOffscreenRenderer(app, params, center,
-					widthMeters, heightMeters, spherical, progress, listener, this::isCancelled);
+			// The whole GL lifecycle runs on the dedicated render thread.
+			TerrainOffscreenRenderer.Request request = new TerrainOffscreenRenderer.Request(
+					center, widthMeters, heightMeters,
+					(int) Math.ceil(widthMeters / groundMetersPerPixel(params)),
+					(int) Math.ceil(heightMeters / groundMetersPerPixel(params)),
+					spherical);
+			request.frameWidthMeters = params.getMapWidthMeters();
+			request.frameHeightMeters = params.getMapHeightMeters();
+			request.symbolsScale = PluginsHelper.getPlugin(TopoPrintPlugin.class).getSymbolsScale();
+			request.presentationScale = (float) (renderDpi(params) / STYLE_DPI);
+			request.initialFractionalZoom = fractionalZoom(params, center.getLatitude());
+			request.terrain = TerrainOffscreenRenderer.TerrainOptions.fromAppSettings(app);
+			request.renderScaleListener = TopoPrintPlugin::setPrintRenderScale;
+			ProgressListener printProgress = progress;
+			TerrainOffscreenRenderer.ProgressListener glProgress = printProgress == null ? null
+					: new TerrainOffscreenRenderer.ProgressListener() {
+						@Override
+						public void onProgress(@NonNull String message) {
+							printProgress.onProgress(message);
+						}
+
+						@Override
+						public void onTileProgress(int done, int total) {
+							printProgress.onTileProgress(done, total);
+						}
+
+						@Override
+						public void onActivity(@Nullable String activity) {
+							printProgress.onActivity(activity);
+						}
+					};
+			TerrainOffscreenRenderer glRenderer = new TerrainOffscreenRenderer(app, request,
+					glProgress, glResult -> {
+						if (glResult == null) {
+							listener.onRendered(null);
+							return;
+						}
+						TerrainOffscreenRenderer.MapGeoref g = glResult.georef;
+						listener.onRendered(new RenderResult(glResult.bitmap, new MapGeoref(
+								g.topLeft, g.topRight, g.bottomRight, g.bottomLeft,
+								g.widthPx, g.heightPx)));
+					}, this::isCancelled);
 			glRenderer.start();
 			return;
 		}
