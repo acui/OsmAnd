@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>TopoPrint</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<div id="app">
+		<!-- ============================== settings screen -->
+		<section id="screen-settings" class="screen">
+			<header class="panel-header">
+				<div class="panel-title">
+					<span class="title-mark"></span>
+					<h1>TopoPrint</h1>
+				</div>
+				<p id="utm-readout" class="utm-readout">—</p>
+			</header>
+
+			<div id="bridge-warning" class="bridge-warning hidden">
+				No OsmAnd bridge detected — settings preview only.
+			</div>
+
+			<div class="card">
+				<div class="card-label">Paper</div>
+				<div class="segmented" id="seg-paper">
+					<button data-value="A5">A5</button>
+					<button data-value="A4" class="active">A4</button>
+					<button data-value="A3">A3</button>
+					<button data-value="CUSTOM">Custom</button>
+				</div>
+				<div id="custom-paper" class="custom-paper hidden">
+					<label>W <input id="custom-w" type="number" inputmode="decimal" min="50" max="3000" value="400"> mm</label>
+					<label>H <input id="custom-h" type="number" inputmode="decimal" min="50" max="3000" value="600"> mm</label>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-label">Orientation</div>
+				<div class="segmented" id="seg-orientation">
+					<button data-value="PORTRAIT" class="active">Portrait</button>
+					<button data-value="LANDSCAPE">Landscape</button>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-label">Scale</div>
+				<select id="sel-scale" class="select"></select>
+			</div>
+
+			<div class="card">
+				<div class="card-label">Basemap resolution</div>
+				<div class="segmented" id="seg-dpi">
+					<button data-value="150">150</button>
+					<button data-value="300" class="active">300</button>
+					<button data-value="600">600</button>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-label">Projection</div>
+				<div class="segmented" id="seg-projection">
+					<button data-value="spherical" class="active">Spherical</button>
+					<button data-value="mercator">Mercator</button>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-label">Terrain</div>
+				<div class="segmented" id="seg-terrain">
+					<button data-value="app" class="active">Follow app</button>
+					<button data-value="custom">Custom</button>
+					<button data-value="off">Off</button>
+				</div>
+				<div id="terrain-custom" class="terrain-custom hidden">
+					<label>Exaggeration <input id="terrain-exag" type="number" inputmode="decimal" min="0.1" max="5" step="0.1" placeholder="app"></label>
+					<label>Shadows <input id="terrain-shadows" type="number" inputmode="numeric" min="0" max="100" placeholder="app"></label>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-label">Sheet label</div>
+				<input id="in-label" class="text-input" type="text" value="map" maxlength="40">
+			</div>
+
+			<button id="btn-generate" class="primary-button">Generate sheet</button>
+
+			<div id="progress" class="progress-row hidden">
+				<div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+				<p id="progress-text" class="progress-text">Working…</p>
+			</div>
+
+			<p id="error-text" class="error-text hidden"></p>
+		</section>
+
+		<!-- ============================== result screen -->
+		<section id="screen-result" class="screen hidden">
+			<header class="panel-header">
+				<button id="btn-back" class="ghost-button">&#8592; Back</button>
+				<h1 id="result-title">Sheet</h1>
+			</header>
+			<p id="result-meta" class="result-meta"></p>
+			<div id="sheet-preview" class="sheet-preview"></div>
+			<div class="actions">
+				<button id="btn-print" class="primary-button">Print</button>
+				<div class="actions-row">
+					<button id="btn-save" class="secondary-button">Save SVG</button>
+					<button id="btn-share" class="secondary-button">Share</button>
+				</div>
+			</div>
+		</section>
+
+		<!-- print-only exact-size sheet -->
+		<div id="print-sheet" class="print-sheet"></div>
+	</div>
+
+	<script src="utm.js"></script>
+	<script src="geometry.js"></script>
+	<script src="scalebar.js"></script>
+	<script src="svgcomposer.js"></script>
+	<script src="app.js"></script>
+</body>
+</html>
