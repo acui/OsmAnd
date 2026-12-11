@@ -54,6 +54,8 @@ public class CoordinatesGridLayer extends OsmandMapLayer {
 
 	private GridConfiguration gridConfig;
 	private GridMarksProvider marksProvider;
+	@Nullable
+	private MapRendererView externalGridRenderer;
 	private float defaultGranularity;
 
 	private CoordinateGridFormat cachedGridFormat;
@@ -140,6 +142,10 @@ public class CoordinatesGridLayer extends OsmandMapLayer {
 	}
 
 	public void updateGridSettings(@NonNull MapRendererView mapRenderer) {
+		// An external grid owns the configuration slot; nothing to rebuild here.
+		if (externalGridRenderer != null) {
+			return;
+		}
 		ApplicationMode appMode = settings.getApplicationMode();
 		boolean updateAppearance = false;
 		boolean zoomLevelsUpdated = false;
@@ -352,6 +358,46 @@ public class CoordinatesGridLayer extends OsmandMapLayer {
 			mapRenderer.removeSymbolsProvider(marksProvider);
 			marksProvider = null;
 		}
+	}
+
+	/**
+	 * An external grid (a TopoPrint preview) owns the renderer's single
+	 * grid-configuration slot: this layer stops touching the slot and drops
+	 * its marks. The takeover stays in effect until [releaseGridSlot].
+	 *
+	 * @return false when another takeover is already active
+	 */
+	public boolean takeOverGridSlot(@NonNull MapRendererView mapRenderer,
+	                                @NonNull GridConfiguration externalGrid) {
+		if (externalGridRenderer != null) {
+			return false;
+		}
+		externalGridRenderer = mapRenderer;
+		// Null out the configuration so the release below (and any later
+		// updateGridSettings) rebuilds it fully from the user's settings.
+		gridConfig = null;
+		cleanupMarksProvider(mapRenderer);
+		mapRenderer.setGridConfiguration(externalGrid);
+		return true;
+	}
+
+	/**
+	 * Gives the grid-configuration slot back: pushes a disabled configuration
+	 * immediately (so the external grid cannot linger), then lets
+	 * [updateGridSettings] rebuild and re-apply the user's own grid state.
+	 */
+	public void releaseGridSlot() {
+		if (externalGridRenderer == null) {
+			return;
+		}
+		MapRendererView mapRenderer = externalGridRenderer;
+		externalGridRenderer = null;
+		cleanupMarksProvider(mapRenderer);
+		GridConfiguration disabled = new GridConfiguration();
+		disabled.setPrimaryGrid(false);
+		disabled.setSecondaryGrid(false);
+		mapRenderer.setGridConfiguration(disabled);
+		updateGridSettings(mapRenderer);
 	}
 
 	private boolean isNightMode() {

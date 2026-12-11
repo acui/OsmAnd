@@ -23,6 +23,14 @@ The basemap is rendered by the app through `renderMap` with the
 exaggeration following the app's terrain settings, displacement
 flattened, raycast georef corners in the result).
 
+The request passes `renderDpi` (capped at 600) and the exact printed
+frame in metres: the style is laid out for the 300 dpi reference view,
+so a finer raster is supersampling — the camera keeps the 300 dpi detail
+level — and the render's capture gate only has to cover the frame inside
+the 1.1× overscanned box. Rendering at the raw dpi-derived zoom would
+climb one integer zoom level per dpi doubling and pile up the z+1 symbol
+payload (A3@600dpi never settles).
+
 ## Layout
 
 ```
@@ -58,6 +66,11 @@ folder keeps being served.
 - `renderMap` terrain options: `{exaggeration?, shadows? (0-100),
   disabled?}` — omitted fields follow the app's Terrain settings, same
   semantics as the live map.
+- The panel opens at 62% of the screen, which hides most of the map: the
+  `Preview` / `Settings` button in the header shrinks it to 20% (header,
+  one-line configuration summary and Generate) through
+  `osmand.setPanel({height})`, so the dashed sheet frame on the map can be
+  checked before rendering. Showing the result screen expands it again.
 - Known upstream limitations: no night theme for the panel yet, no
   install-time permission prompt, `extensions/<id>/` stays on disk after
   the plugin is disabled.

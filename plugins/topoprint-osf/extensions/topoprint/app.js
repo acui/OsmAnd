@@ -55,7 +55,38 @@
 
 	// ------------------------------------------------------------ map state
 	var mapCenter = null; // {lat, lon, zoom}
-	var lastOverlayKey = '';
+	var lastGeomKey = '';
+
+	// Collapsed panel: only the header bar + Generate stay on screen, so the
+	// map and its dashed sheet frame are visible while adjusting nothing.
+	var collapsed = false;
+
+	function updateSummary() {
+		var el = $('panel-summary');
+		if (!el) return;
+		el.classList.remove('hidden');
+		var paper = settings.paper === 'CUSTOM'
+			? Math.round(settings.customWidthMm) + '×' + Math.round(settings.customHeightMm) + ' mm'
+			: settings.paper;
+		el.textContent = paper
+			+ ' · ' + (settings.orientation === 'PORTRAIT' ? 'portrait' : 'landscape')
+			+ ' · 1:' + String(settings.scaleDenominator).replace(/(\d)(?=(\d{3})+$)/g, '$1 ')
+			+ ' · ' + settings.dpi + ' dpi';
+	}
+
+	function setCollapsed(on) {
+		collapsed = on;
+		document.body.classList.toggle('collapsed', on);
+		var btn = $('btn-collapse');
+		if (btn) btn.textContent = on ? 'Settings' : 'Preview';
+		updateSummary();
+		// The panel is an app-side FrameLayout; shrinking it is the only way to
+		// give the map (and the frame overlay) room on screen.
+		if (osmand && osmand.setPanel) {
+			osmand.setPanel({ height: on ? 0.06 : 0.62 }).catch(function () {});
+		}
+		if (on) updateOverlay();
+	}
 
 	function updateReadout() {
 		var el = $('utm-readout');
@@ -73,41 +104,80 @@
 			custom ? settings.customWidthMm : 0, custom ? settings.customHeightMm : 0);
 	}
 
-	/** Live preview: the printed frame on the map (dashed green polygon). */
+	/** Live preview: the printed frame on the map (black frame + grid). */
 	function updateOverlay() {
+		updateSummary();
 		if (!osmand || !mapCenter) return;
 		var geom;
 		try {
 			geom = currentGeometry();
 		} catch (e) { return; }
-		// Frame corners in lat/lon: the UTM bbox rectangle of the sheet.
-		var bbox = geom.bbox, zone = bbox.zoneNumber, northern = bbox.zoneLetter === 'N';
+		// The frame geometry is a function of the print settings and the UTM
+		// zone only — never of the map centre. The native side re-centres the
+		// shapes on the live tile box every frame, so panning and zooming do
+		// not need to round-trip through JS at all (a centre round-trip under
+		// a pinch gesture lags by hundreds of ms and missed states leave the
+		// frame stuck at the old position until the next pan).
+		var geomKey = [settings.paper, settings.orientation, settings.scaleDenominator,
+			settings.dpi, geom.bbox.zoneNumber, geom.bbox.zoneLetter,
+			settings.paper === 'CUSTOM'
+				? Math.round(settings.customWidthMm) + 'x' + Math.round(settings.customHeightMm) : ''].join('|');
+		if (geomKey === lastGeomKey) return;
+		lastGeomKey = geomKey;
+		// Everything is sent relative to the current centre: the native layer
+		// shifts the whole set onto whatever the centre is at draw time.
+		var origin = { lat: mapCenter.lat, lon: mapCenter.lon };
+		console.log('tp: setOverlay origin ' + origin.lat + ',' + origin.lon + ' zone ' + geom.bbox.zoneNumber + ' grid ' + geom.gridStep + 'm');
+		osmand.setOverlay({
+			origin: origin,
+			shapes: [{
+				type: 'polygon',
+				points: framePoints(geom, origin),
+				stroke: '#000000',
+				width: 2
+			}],
+			// The UTM grid is anchored to geography, not to the moving centre:
+			// the native layer draws the visible part of the grid every frame
+			// from the live tile box, so it stays glued to the map while the
+			// frame (a preview of what would be printed) follows the centre.
+			grid: {
+				zone: geom.bbox.zoneNumber,
+				north: geom.bbox.zoneLetter >= 'N',
+				stepMeters: geom.gridStep,
+				left: geom.bbox.left,
+				right: geom.bbox.right,
+				bottom: geom.bbox.bottom,
+				top: geom.bbox.top,
+				minZoom: gridMinZoomLevel(geom.gridStep, mapCenter.lat)
+			}
+		}).catch(function () {});
+	}
+
+	/** Smallest tile zoom where the grid step spans at least ~8 screen px. */
+	function gridMinZoomLevel(stepMeters, latitude) {
+		var equatorMpp = 40075016.686 * Math.cos(latitude * Math.PI / 180) / 256;
+		var zoom = Math.ceil(Math.log2(8 * equatorMpp / stepMeters));
+		return Math.max(8, Math.min(19, zoom));
+	}
+
+	/** Frame corners in lat/lon: the UTM bbox rectangle of the sheet. */
+	function framePoints(geom, origin) {
+		var bbox = geom.bbox, zone = bbox.zoneNumber;
 		function corner(e, n) {
 			var ll = Utm.toLatLon({ zoneNumber: zone, zoneLetter: bbox.zoneLetter, easting: e, northing: n });
-			return [ll.lat, ll.lon];
+			return [ll.lat - origin.lat, ll.lon - origin.lon];
 		}
-		var points = [
+		return [
 			corner(bbox.left, bbox.top), corner(bbox.right, bbox.top),
 			corner(bbox.right, bbox.bottom), corner(bbox.left, bbox.bottom),
 			corner(bbox.left, bbox.top)
 		];
-		var key = JSON.stringify(points);
-		if (key === lastOverlayKey) return;
-		lastOverlayKey = key;
-		osmand.setOverlay({
-			shapes: [{
-				type: 'polygon',
-				points: points,
-				stroke: '#2E7D32',
-				fill: '#22154B0A',
-				width: 3,
-				dashed: true
-			}]
-		}).catch(function () {});
 	}
 
 	// -------------------------------------------------------------- screens
 	function showScreen(name) {
+		// The result screen needs the full panel (preview + actions).
+		if (name === 'result' && collapsed) setCollapsed(false);
 		$('screen-settings').classList.toggle('hidden', name !== 'settings');
 		$('screen-result').classList.toggle('hidden', name !== 'result');
 		window.scrollTo(0, 0);
@@ -171,9 +241,14 @@
 				var size = G.renderPixelSize(geom, settings.dpi);
 				var box = G.latLonBox(mapCenter.lat, mapCenter.lon,
 					geom.rotatedCoverageWidthMeters, geom.rotatedCoverageHeightMeters);
+				// The raster covers the overscanned box; the printed map frame
+				// (no overscan) is what the render's capture gate must cover.
 				var request = {
 					north: box.north, south: box.south, west: box.west, east: box.east,
 					width: size.widthPx, height: size.heightPx,
+					renderDpi: size.renderDpi,
+					frameWidth: geom.layout.mapWidthMm * geom.scaleDenominator / 1000.0,
+					frameHeight: geom.layout.mapHeightMm * geom.scaleDenominator / 1000.0,
 					spherical: settings.projection === 'spherical',
 					terrain: terrainOptions()
 				};
@@ -287,6 +362,9 @@
 
 	// ----------------------------------------------------------------- init
 	function initUi() {
+		$('btn-collapse').addEventListener('click', function () {
+			setCollapsed(!collapsed);
+		});
 		// Paper segmented (+ custom sizes row).
 		segment('seg-paper', settings.paper, function (value) {
 			settings.paper = value;
@@ -392,6 +470,7 @@
 			updateReadout(); updateOverlay();
 		}).catch(function () {});
 		osmand.on('map', function (state) {
+			console.log('tp: map event ' + state.lat + ',' + state.lon + ' z' + state.zoom);
 			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom };
 			updateReadout(); updateOverlay();
 		});

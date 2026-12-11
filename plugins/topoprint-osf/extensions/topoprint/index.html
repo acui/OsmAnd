@@ -11,11 +11,15 @@
 		<!-- ============================== settings screen -->
 		<section id="screen-settings" class="screen">
 			<header class="panel-header">
-				<div class="panel-title">
-					<span class="title-mark"></span>
-					<h1>TopoPrint</h1>
+				<div class="panel-head-row">
+					<div class="panel-title">
+						<span class="title-mark"></span>
+						<h1>TopoPrint</h1>
+					</div>
+					<button id="btn-collapse" class="ghost-button collapse-button">Preview</button>
 				</div>
 				<p id="utm-readout" class="utm-readout">—</p>
+				<p id="panel-summary" class="panel-summary hidden">—</p>
 			</header>
 
 			<div id="bridge-warning" class="bridge-warning hidden">
@@ -115,6 +119,7 @@
 		<div id="print-sheet" class="print-sheet"></div>
 	</div>
 
+	<script src="/__osmand/api.js"></script>
 	<script src="utm.js"></script>
 	<script src="geometry.js"></script>
 	<script src="scalebar.js"></script>

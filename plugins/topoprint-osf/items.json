@@ -15,7 +15,7 @@
 			"type": "FILE",
 			"pluginId": "topoprint",
 			"subtype": "other",
-			"file": "extensions/topoprint/"
+			"file": "extensions/topoprint"
 		},
 		{
 			"type": "QUICK_ACTIONS",

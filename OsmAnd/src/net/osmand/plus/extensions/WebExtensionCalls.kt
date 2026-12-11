@@ -148,35 +148,33 @@ class WebExtensionCalls(
 	 * and the result carries the true lat/lon of the raster corners (raycast
 	 * georef) so the extension can compose exact-gridded sheets.
 	 *
-	 * Options: `{north, south, west, east, width, height, density?, density?}`,
-	 * `symbolsScale?` (label size override), `spherical?` (default true),
-	 * `terrain?`: `{exaggeration?, shadows? (0-100), disabled?}` — omitted
-	 * fields follow the app's terrain settings.
+	 * The raster covers exactly the requested box at `width × height` px — the
+	 * caller owns any overscan margin (the print pipeline's box is already
+	 * 1.1× the map frame), and passes the frame itself as `frameWidth`/
+	 * `frameHeight` for the capture gate.
+	 *
+	 * Options: `{north, south, west, east, width, height, renderDpi?}`,
+	 * `frameWidth?`/`frameHeight?` (map frame inside the raster, meters —
+	 * defaults to the full box), `symbolsScale?` (label size override),
+	 * `spherical?` (default true), `terrain?`: `{exaggeration?,
+	 * shadows? (0-100), disabled?}` — omitted fields follow the app's
+	 * terrain settings.
 	 */
 	private fun renderMapTerrain(a: JSONObject, terrain: JSONObject, out: File, id: String) {
 		val north = a.getDouble("north")
 		val south = a.getDouble("south")
 		val west = a.getDouble("west")
 		val east = a.getDouble("east")
-		val width = a.getInt("width")
-		val height = a.getInt("height")
-		if (width <= 0 || height <= 0 || east <= west || north <= south) {
+		val widthPx = a.getInt("width")
+		val heightPx = a.getInt("height")
+		if (widthPx <= 0 || heightPx <= 0 || east <= west || north <= south) {
 			host.resolve(id, null, "bad box or size")
 			return
 		}
 		val centerLat = (north + south) / 2.0
 		val centerLon = (west + east) / 2.0
-		val frameWidthMeters = MapUtils.getDistance(centerLat, west, centerLat, east)
-		val frameHeightMeters = MapUtils.getDistance(north, centerLon, south, centerLon)
-		// 10% overscan: the raster covers more ground than the requested
-		// frame, and the capture gate only requires the frame — the zoom
-		// calibration converges onto the coverage target with a small
-		// residual, which must not be able to fail the gate. Pixel size is
-		// scaled by the same factor, so the ground resolution is unchanged.
-		val widthMeters = frameWidthMeters * RENDER_OVERSCAN
-		val heightMeters = frameHeightMeters * RENDER_OVERSCAN
-		val widthPx = Math.round(width * RENDER_OVERSCAN).toInt()
-		val heightPx = Math.round(height * RENDER_OVERSCAN).toInt()
+		val widthMeters = MapUtils.getDistance(centerLat, west, centerLat, east)
+		val heightMeters = MapUtils.getDistance(north, centerLon, south, centerLon)
 		val options = TerrainOffscreenRenderer.TerrainOptions(
 			terrain.optDouble("exaggeration", Double.NaN).takeUnless { it.isNaN() }?.toFloat(),
 			terrain.optDouble("shadows", Double.NaN).takeUnless { it.isNaN() }?.toFloat(),
@@ -186,8 +184,19 @@ class WebExtensionCalls(
 			LatLon(centerLat, centerLon), widthMeters, heightMeters, widthPx, heightPx,
 			a.optBoolean("spherical", true)
 		)
-		request.frameWidthMeters = frameWidthMeters
-		request.frameHeightMeters = frameHeightMeters
+		val renderDpi = a.optDouble("renderDpi", STYLE_DPI).coerceIn(1.0, MAX_RENDER_DPI)
+		// Style anchor (identical to the native print pipeline): the style is
+		// laid out for the 300 DPI reference view, so a finer raster is pure
+		// supersampling — presentationScale — while the camera keeps the
+		// 300 DPI detail level. Without the anchor the dpi-derived zoom climbs
+		// one integer level per DPI doubling, dragging in the z+1 symbol
+		// payload that never settles on large viewports (A3@600dpi).
+		val presentationScale = (renderDpi / STYLE_DPI).toFloat()
+		request.presentationScale = presentationScale
+		request.initialFractionalZoom = request.targetFractionalZoom()
+				- Math.log(presentationScale.toDouble()) / Math.log(2.0)
+		request.frameWidthMeters = a.optDouble("frameWidth", widthMeters)
+		request.frameHeightMeters = a.optDouble("frameHeight", heightMeters)
 		request.symbolsScale = a.optDouble("symbolsScale", 1.0).toFloat()
 		request.terrain = options
 		val start = System.currentTimeMillis()
@@ -251,13 +260,15 @@ class WebExtensionCalls(
 		private val LOG = PlatformUtil.getLog(WebExtensionCalls::class.java)
 
 		const val JS_INTERFACE = "OsmAndHost"
+		/** DPI the map style is laid out for — the anchor of the print presentation. */
+		private const val STYLE_DPI = 300.0
 		/**
-		 * Terrain renders overscan the requested box by this factor: the
-		 * zoom calibration converges onto the coverage target with a small
-		 * residual, and a raster that only just fits the frame would fail
-		 * the capture gate on rounding alone.
+		 * Raster DPI cap: finer prints keep the vector grid/text sharp, the
+		 * embedded basemap is rendered at this cap because a full-resolution
+		 * offscreen bitmap exceeds the device memory budget (A4@1200dpi ARGB
+		 * alone is ~556 MB).
 		 */
-		private const val RENDER_OVERSCAN = 1.1
+		private const val MAX_RENDER_DPI = 600.0
 
 		val API_JS = """
 			(function () {

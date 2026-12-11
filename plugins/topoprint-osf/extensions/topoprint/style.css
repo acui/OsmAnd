@@ -33,6 +33,25 @@ html, body {
 
 /* header */
 .panel-header { margin: 4px 0 10px; }
+.panel-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.collapse-button {
+	flex: 0 0 auto;
+	padding: 6px 12px;
+	font-size: 13px;
+}
+.panel-summary {
+	margin: 6px 0 0;
+	color: var(--text-secondary);
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+/* Collapsed: the panel shrinks to a bar so the dashed sheet frame on the
+   map is visible while the sheet settings stay one tap away. */
+body.collapsed .card,
+body.collapsed .bridge-warning,
+body.collapsed .utm-readout { display: none !important; }
+body.collapsed .panel-summary { display: block; }
+body.collapsed #app { padding: 8px 14px 10px; }
 .panel-title { display: flex; align-items: center; gap: 8px; }
 .panel-title h1 {
 	font-size: 18px;

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.view.Gravity
@@ -51,6 +52,7 @@ class WebExtensionFragment : Fragment() {
 	private var panel: FrameLayout? = null
 	private var panelFraction = 0f
 	private var lastMapSignature: String? = null
+	private var lastEmitElapsed = 0L
 	private val handler = Handler(Looper.getMainLooper())
 
 	var overlayLayer: ExtensionOverlayLayer? = null
@@ -69,8 +71,14 @@ class WebExtensionFragment : Fragment() {
 				val signature = String.format(Locale.US, "%.6f,%.6f,%.3f,%.1f,%d,%d,%d",
 					tb.latitude, tb.longitude, tb.zoom + tb.zoomFloatPart, tb.rotate,
 					tb.pixWidth, tb.pixHeight, panel?.height ?: 0)
-				if (signature != lastMapSignature) {
+				val now = SystemClock.elapsedRealtime()
+				// Re-emit the unchanged state periodically too: an emit fired
+				// while the WebView was busy with a zoom gesture can be
+				// dropped, and without a heartbeat the extension would stay
+				// on the stale state until the next map movement.
+				if (signature != lastMapSignature || now - lastEmitElapsed > HEARTBEAT_MS) {
 					lastMapSignature = signature
+					lastEmitElapsed = now
 					emit("map", getMapState())
 				}
 			}
@@ -281,8 +289,10 @@ class WebExtensionFragment : Fragment() {
 		private const val HOST_SUFFIX = ".ext.osmand.invalid"
 		private const val API_JS_PATH = "/__osmand/api.js"
 		const val OUT_PATH = "/__osmand/out/"
-		private const val MAP_POLL_MS = 250L
-		private const val MIN_PANEL_HEIGHT = 0.15f
+		private const val MAP_POLL_MS = 80L
+		/** Heartbeat re-emit period: covers emits lost during a zoom gesture. */
+		private const val HEARTBEAT_MS = 320L
+		private const val MIN_PANEL_HEIGHT = 0.05f
 		private const val OVERLAY_Z_ORDER = 9.5f
 
 		fun showInstance(mapActivity: MapActivity, extension: WebExtension, page: String?) {
