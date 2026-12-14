@@ -177,7 +177,15 @@ input[type="number"] {
 	transition: filter 0.15s ease, transform 0.05s ease;
 }
 .primary-button:active { filter: brightness(0.92); transform: scale(0.995); }
-.primary-button:disabled { filter: grayscale(0.5) brightness(0.95); cursor: default; }
+.primary-button:disabled,
+.primary-button.busy {
+	filter: none;
+	background: #A8B0A6;
+	color: #F4F6F2;
+	box-shadow: none;
+	pointer-events: none;
+	cursor: default;
+}
 .secondary-button {
 	flex: 1;
 	border: 1px solid var(--divider);

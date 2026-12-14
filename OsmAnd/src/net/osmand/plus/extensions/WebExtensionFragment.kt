@@ -238,6 +238,11 @@ class WebExtensionFragment : Fragment() {
 		js("window.osmand && osmand._resolve(${JSONObject.quote(callId)},$answer)")
 	}
 
+	/** Pushes an event to the extension's `osmand.on(event, …)` listeners. */
+	fun emitEvent(event: String, data: JSONObject) {
+		emit(event, data)
+	}
+
 	private fun emit(event: String, data: JSONObject) {
 		js("window.osmand && osmand._emit(${JSONObject.quote(event)},$data)")
 	}

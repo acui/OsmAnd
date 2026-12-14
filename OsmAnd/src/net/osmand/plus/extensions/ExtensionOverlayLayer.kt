@@ -27,7 +27,7 @@ import kotlin.math.max
  * this layer is only preview.
  *
  * The terrain-following projection (`getElevatedPointFromLocation`) takes the
- * renderer state lock per call. The many geography-anchored grid vertices are
+ * renderer state lock per call. The many geography-anchored vertices are
  * projected on a worker into a cached snapshot — `onDraw` only shifts and
  * scales the cached screen points by the current frame's pan/zoom delta —
  * while the handful of centre-following frame vertices keep the exact
@@ -62,21 +62,8 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 		val version: Int
 	)
 
-	/** Geography-anchored UTM grid clipped to the frame bbox. */
-	private data class GridSpec(
-		val zone: Int,
-		val north: Boolean,
-		val stepMeters: Double,
-		val minZoom: Int,
-		val left: Double,
-		val right: Double,
-		val bottom: Double,
-		val top: Double
-	)
-
 	@Volatile
 	private var shapes: List<Shape> = emptyList()
-	private var gridSpec: GridSpec? = null
 
 	@Volatile
 	private var shapesVersion = 0
@@ -103,33 +90,14 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 	/**
 	 * `{"shapes":[{"type":"polygon"|"line","points":[[lat,lon],...],
 	 * "stroke":"#cc0000","fill":"#330000ff","width":3,"dashed":true,
-	 * "origin":{"lat":..,"lon":..}}],
-	 * "grid":{"zone":45,"north":true,"stepMeters":1000,"minZoom":8,
-	 * "left":..,"right":..,"bottom":..,"top":..}}`
+	 * "origin":{"lat":..,"lon":..}}]`
 	 *
 	 * A shape with a per-shape `origin` carries degree offsets from it and is
 	 * re-centred on the live map centre every frame (the preview frame); plain
-	 * lat/lon shapes stay anchored to geography (the UTM grid). The optional
-	 * `grid` describes the UTM mesh clipped to its bbox.
+	 * lat/lon shapes stay anchored to geography.
 	 */
 	fun setShapes(json: JSONObject) {
 		LOG.info("setShapes: version=" + (shapesVersion + 1))
-		val grid = json.optJSONObject("grid")
-		gridSpec = if (grid != null && grid.optDouble("stepMeters", 0.0) > 0
-				&& grid.optInt("zone", 0) in 1..60) {
-			GridSpec(
-				zone = grid.optInt("zone"),
-				north = grid.optBoolean("north", true),
-				stepMeters = grid.optDouble("stepMeters"),
-				minZoom = grid.optInt("minZoom", 0).coerceIn(0, 22),
-				left = grid.optDouble("left", 0.0),
-				right = grid.optDouble("right", 0.0),
-				bottom = grid.optDouble("bottom", 0.0),
-				top = grid.optDouble("top", 0.0)
-			)
-		} else {
-			null
-		}
 		val list = mutableListOf<Shape>()
 		val arr = json.optJSONArray("shapes")
 		if (arr != null) {
@@ -183,7 +151,7 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 					+ " renderer=" + (renderer != null))
 		}
 
-		// 1) Geography-anchored shapes (the UTM grid lines): the background
+		// 1) Geography-anchored shapes: the background
 		//    projection is re-based onto the live frame — the cached screen
 		//    points are translated by the centre's flat pan delta and
 		//    rescaled around it on zoom — until the worker refreshes them.

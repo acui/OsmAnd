@@ -180,6 +180,38 @@
 
 	// ------------------------------------------------------------- generate
 	var sheet = null; // {svg, geometry, renderResult, fileName}
+	var generating = false;
+	// Native render stages -> the fraction each stage reaches on the bar.
+	var RENDER_STAGES = [
+		['Preparing the render viewport', 0.2],
+		['Setting up the GL renderer', 0.3],
+		['Loading map tiles', 0.35],
+		['Waiting for a stable frame', 0.85],
+		['Captured', 0.95]
+	];
+	var renderBase = 0.35;
+
+	function stageFraction(text) {
+		for (var i = 0; i < RENDER_STAGES.length; i++) {
+			if (text.indexOf(RENDER_STAGES[i][0]) === 0) return RENDER_STAGES[i][1];
+		}
+		return 0.9;
+	}
+
+	/** `osmand.on('render-progress')`: native stage + tile-load reports. */
+	function onRenderProgress(d) {
+		if (!generating) return;
+		if (d.text) {
+			renderBase = stageFraction(d.text);
+			setProgress(d.text, renderBase);
+		} else if (d.reset) {
+			renderBase = Math.max(renderBase, 0.35);
+		} else if (d.done != null && d.total > 0) {
+			var text = (d.activity ? d.activity + ' · ' : '') + 'tiles ' + d.done + '/' + d.total;
+			var f = renderBase + (0.9 - renderBase) * (d.done / d.total);
+			setProgress(text, Math.min(0.9, Math.max(renderBase, f)));
+		}
+	}
 
 	function terrainOptions() {
 		if (settings.terrainMode === 'off') return { disabled: true };
@@ -199,8 +231,13 @@
 	function generate() {
 		if (!osmand) { showError('No OsmAnd bridge.'); return; }
 		if (!mapCenter) { showError('Map position unavailable.'); return; }
+		if (generating) return;
+		generating = true;
 		showError('');
-		$('btn-generate').disabled = true;
+		var btn = $('btn-generate');
+		btn.disabled = true;
+		btn.classList.add('busy');
+		btn.textContent = 'Generating…';
 		setProgress('Computing the sheet geometry…', 0.05);
 
 		var declination = 0;
@@ -238,14 +275,21 @@
 			})
 			.then(function () {
 				setProgress('');
-				$('btn-generate').disabled = false;
+				finishGenerate(btn);
 				showScreen('result');
 			})
 			.catch(function (error) {
 				setProgress('');
-				$('btn-generate').disabled = false;
+				finishGenerate(btn);
 				showError('Render failed: ' + (error && error.message ? error.message : error));
 			});
+	}
+
+	function finishGenerate(btn) {
+		generating = false;
+		btn.disabled = false;
+		btn.classList.remove('busy');
+		btn.textContent = 'Generate sheet';
 	}
 
 	function composeSheet(geometry, renderResult) {
@@ -449,6 +493,7 @@
 			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom };
 			updateReadout(); updateOverlay();
 		}).catch(function () {});
+		osmand.on('render-progress', onRenderProgress);
 		osmand.on('map', function (state) {
 			console.log('tp: map event ' + state.lat + ',' + state.lon + ' z' + state.zoom);
 			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom };

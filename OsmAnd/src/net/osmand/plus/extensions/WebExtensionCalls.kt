@@ -160,6 +160,33 @@ class WebExtensionCalls(
 	 * shadows? (0-100), disabled?}` — omitted fields follow the app's
 	 * terrain settings.
 	 */
+	/**
+	 * Bridges the renderer's stage/tile reports to the extension's
+	 * `osmand.on('render-progress', …)` listeners: `{text}` for stage
+	 * changes, `{done,total,activity?}` for tile progress, `{reset}` to
+	 * clear the tile dimension between stages.
+	 */
+	private fun terrainProgressListener(): TerrainOffscreenRenderer.ProgressListener {
+		var activity: String? = null
+		return object : TerrainOffscreenRenderer.ProgressListener {
+			override fun onProgress(message: String) {
+				host.emitEvent("render-progress", JSONObject().put("text", message))
+			}
+
+			override fun onTileProgress(done: Int, total: Int) {
+				val data = JSONObject()
+				if (done < 0) data.put("reset", true) else data.put("done", done).put("total", total)
+				activity?.let { data.put("activity", it) }
+				host.emitEvent("render-progress", data)
+			}
+
+			override fun onActivity(a: String?) {
+				activity = a
+				if (a != null) host.emitEvent("render-progress", JSONObject().put("activity", a))
+			}
+		}
+	}
+
 	private fun renderMapTerrain(a: JSONObject, terrain: JSONObject, out: File, id: String) {
 		val north = a.getDouble("north")
 		val south = a.getDouble("south")
@@ -200,7 +227,7 @@ class WebExtensionCalls(
 		request.symbolsScale = a.optDouble("symbolsScale", 1.0).toFloat()
 		request.terrain = options
 		val start = System.currentTimeMillis()
-		TerrainOffscreenRenderer(app, request, null, { result ->
+		TerrainOffscreenRenderer(app, request, terrainProgressListener(), { result ->
 			if (result == null) {
 				host.resolve(id, null, "terrain render failed " +
 						"(interrupted, exceeds the memory budget, or no verified capture)")
