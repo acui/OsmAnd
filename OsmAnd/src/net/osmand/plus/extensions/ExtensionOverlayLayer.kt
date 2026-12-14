@@ -6,45 +6,34 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
-import net.osmand.core.jni.PointI
+import android.os.Handler
+import android.os.Looper
 import net.osmand.PlatformUtil
 import net.osmand.core.android.MapRendererView
+import net.osmand.core.jni.PointI
 import net.osmand.data.RotatedTileBox
 import net.osmand.plus.views.layers.base.OsmandMapLayer
 import net.osmand.util.MapUtils
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
-import kotlin.math.tan
 
 /**
  * Vector shapes set by an extension (`osmand.setOverlay`): polygons and lines
  * in lat/lon, drawn on the canvas over the rendered map — the same realtime
- * pattern as the radius ruler, so the shapes follow panning and zooming
- * without any collection rebuilds (the core provider path made the grid blink
- * out while moving: it re-collects a freshly attached provider
- * asynchronously, and the next pan frame dropped it before that finished).
- * Printing uses the extension's own SVG output; this layer is only preview.
+ * pattern as the radius ruler. Printing uses the extension's own SVG output;
+ * this layer is only preview.
+ *
+ * The terrain-following projection (`getElevatedPointFromLocation`) takes the
+ * renderer state lock per call. The many geography-anchored grid vertices are
+ * projected on a worker into a cached snapshot — `onDraw` only shifts and
+ * scales the cached screen points by the current frame's pan/zoom delta —
+ * while the handful of centre-following frame vertices keep the exact
+ * per-frame ruler projection.
  */
 class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
-
-	/** Geography-anchored UTM grid drawn natively every frame. */
-	private data class GridSpec(
-		val zone: Int,
-		val north: Boolean,
-		val stepMeters: Double,
-		val minZoom: Int,
-		/** The frame's UTM bbox (meters): the grid is clipped to it. */
-		val left: Double,
-		val right: Double,
-		val bottom: Double,
-		val top: Double
-	)
 
 	private class Shape(
 		val lats: DoubleArray,
@@ -59,12 +48,39 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 		val originLon: Double
 	)
 
+	/** Cached screen projection of the geography-anchored shapes. */
+	private class AnchoredProjection(
+		val counts: IntArray,
+		val xs: FloatArray,
+		val ys: FloatArray,
+		val centerLat: Double,
+		val centerLon: Double,
+		val centerPxX: Float,
+		val centerPxY: Float,
+		val zoom: Double,
+		val density: Float,
+		val version: Int
+	)
+
+	/** Geography-anchored UTM grid clipped to the frame bbox. */
+	private data class GridSpec(
+		val zone: Int,
+		val north: Boolean,
+		val stepMeters: Double,
+		val minZoom: Int,
+		val left: Double,
+		val right: Double,
+		val bottom: Double,
+		val top: Double
+	)
+
 	@Volatile
 	private var shapes: List<Shape> = emptyList()
 	private var gridSpec: GridSpec? = null
-	// Reusable per-frame projected vertex buffers (x/y interleaved lists).
-	private val projectedXs = ArrayList<Float>()
-	private val projectedYs = ArrayList<Float>()
+
+	@Volatile
+	private var shapesVersion = 0
+	private var lastLoggedVersion = -1
 
 	private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
 		style = Paint.Style.STROKE
@@ -72,22 +88,35 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 	}
 	private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 	private val path = Path()
+	// Reusable per-frame projected vertex buffers (x/y lists).
+	private val projectedXs = ArrayList<Float>()
+	private val projectedYs = ArrayList<Float>()
+
+	// Background projection cache of the geography-anchored shapes.
+	private val anchoredLock = Any()
+	private var anchoredProjection: AnchoredProjection? = null
+	private var anchoredComputing = false
+	private val projectionExecutor = Executors.newSingleThreadExecutor { r ->
+		Thread(r, "ext-overlay-projection")
+	}
 
 	/**
 	 * `{"shapes":[{"type":"polygon"|"line","points":[[lat,lon],...],
-	 * "stroke":"#cc0000","fill":"#330000ff","width":3,"dashed":true}]}`
+	 * "stroke":"#cc0000","fill":"#330000ff","width":3,"dashed":true,
+	 * "origin":{"lat":..,"lon":..}}],
+	 * "grid":{"zone":45,"north":true,"stepMeters":1000,"minZoom":8,
+	 * "left":..,"right":..,"bottom":..,"top":..}}`
 	 *
-	 * Stroke options: `width` — stroke width in dp (default 3); `dashed` —
-	 * draw the stroke as an 8/6 dp dash pattern (default solid).
+	 * A shape with a per-shape `origin` carries degree offsets from it and is
+	 * re-centred on the live map centre every frame (the preview frame); plain
+	 * lat/lon shapes stay anchored to geography (the UTM grid). The optional
+	 * `grid` describes the UTM mesh clipped to its bbox.
 	 */
 	fun setShapes(json: JSONObject) {
-		val origin = json.optJSONObject("origin")
-		val originLat = origin?.optDouble("lat", Double.NaN) ?: Double.NaN
-		val originLon = origin?.optDouble("lon", Double.NaN) ?: Double.NaN
+		LOG.info("setShapes: version=" + (shapesVersion + 1))
 		val grid = json.optJSONObject("grid")
 		gridSpec = if (grid != null && grid.optDouble("stepMeters", 0.0) > 0
-			&& grid.optInt("zone", 0) in 1..60
-		) {
+				&& grid.optInt("zone", 0) in 1..60) {
 			GridSpec(
 				zone = grid.optInt("zone"),
 				north = grid.optBoolean("north", true),
@@ -110,6 +139,7 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 				if (pts == null || pts.length() < 2) {
 					continue
 				}
+				val shapeOrigin = o.optJSONObject("origin")
 				val lats = DoubleArray(pts.length())
 				val lons = DoubleArray(pts.length())
 				for (j in 0 until pts.length()) {
@@ -124,12 +154,13 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 					fill = parseColor(o.optString("fill", "#00000000"), Color.TRANSPARENT),
 					width = o.optDouble("width", 3.0).toFloat(),
 					dashed = o.optBoolean("dashed", false),
-					originLat = originLat,
-					originLon = originLon
+					originLat = shapeOrigin?.optDouble("lat", Double.NaN) ?: Double.NaN,
+					originLon = shapeOrigin?.optDouble("lon", Double.NaN) ?: Double.NaN
 				))
 			}
 		}
 		shapes = list
+		shapesVersion++
 	}
 
 	private fun parseColor(color: String, def: Int): Int = try {
@@ -140,58 +171,100 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 
 	override fun onDraw(canvas: Canvas, tileBox: RotatedTileBox, settings: DrawSettings) {
 		val density = tileBox.density
+		val zoom = tileBox.zoom + tileBox.zoomFloatPart
 		val renderer = mapRenderer
 		val location31 = PointI()
 		val screenPoint = PointI()
-		val minStep = MIN_STEP_DP * density
-		// The radius ruler's sampling recipe: uniformly resample every edge at
-		// the minimum screen step, project each vertex through the core so it
-		// lands on the elevated terrain surface, then draw with a break
-		// wherever the projected step exceeds the typical step by the slack —
-		// a projection discontinuity must not be bridged by a long straight.
-		fun elevate(lat: Double, lon: Double): Pair<Float, Float> {
-			var x = tileBox.getPixXFromLatLon(lat, lon)
-			var y = tileBox.getPixYFromLatLon(lat, lon)
-			if (renderer != null) {
-				location31.x = MapUtils.get31TileNumberX(lon)
-				location31.y = MapUtils.get31TileNumberY(lat)
-				if (renderer.getElevatedPointFromLocation(location31, screenPoint, true)) {
-					x = screenPoint.x.toFloat()
-					y = screenPoint.y.toFloat()
+		if (shapesVersion != lastLoggedVersion) {
+			lastLoggedVersion = shapesVersion
+			LOG.info("onDraw: shapes=" + shapes.size
+					+ " anchored=" + shapes.count { it.originLat.isNaN() }
+					+ " following=" + shapes.count { !it.originLat.isNaN() }
+					+ " renderer=" + (renderer != null))
+		}
+
+		// 1) Geography-anchored shapes (the UTM grid lines): the background
+		//    projection is re-based onto the live frame — the cached screen
+		//    points are translated by the centre's flat pan delta and
+		//    rescaled around it on zoom — until the worker refreshes them.
+		val anchored = shapes.filter { it.originLat.isNaN() }
+		if (anchored.isNotEmpty()) {
+			val proj = synchronized(anchoredLock) { anchoredProjection }
+			val stale = proj == null || proj.version != shapesVersion
+					|| proj.counts.size != anchored.size
+					|| Math.abs(zoom - proj.zoom) > 0.02 || proj.density != density
+			if (stale) {
+				maybeComputeAnchored(anchored, renderer, zoom, shapesVersion)
+			}
+			// Draw only a projection made for exactly this shape list: a
+			// cache from a previous list has a different vertex layout.
+			if (proj != null && proj.version == shapesVersion && proj.counts.size == anchored.size) {
+				val cx = tileBox.getPixXFromLatLon(proj.centerLat, proj.centerLon)
+				val cy = tileBox.getPixYFromLatLon(proj.centerLat, proj.centerLon)
+				val scale = if (Math.abs(zoom - proj.zoom) < 0.02) 1f
+				else Math.pow(2.0, zoom - proj.zoom).toFloat()
+				var idx = 0
+				var shapeIdx = 0
+				for (s in anchored) {
+					// counts is indexed by shape, idx walks the vertex buffer.
+					val count = proj.counts[shapeIdx]
+					if (count < 2 || idx + count > proj.xs.size) {
+						idx += count
+						shapeIdx++
+						continue
+					}
+					path.reset()
+					for (v in 0 until count) {
+						val x = cx + (proj.xs[idx + v] - proj.centerPxX) * scale
+						val y = cy + (proj.ys[idx + v] - proj.centerPxY) * scale
+						if (v == 0) path.moveTo(x, y) else path.lineTo(x, y)
+					}
+					idx += count
+					shapeIdx++
+					if (s.closed) {
+						path.close()
+					}
+					strokePaint.color = s.stroke
+					strokePaint.strokeWidth = s.width * density
+					strokePaint.pathEffect =
+						if (s.dashed) DashPathEffect(floatArrayOf(8 * density, 6 * density), 0f) else null
+					canvas.drawPath(path, strokePaint)
 				}
 			}
-			return Pair(x, y)
 		}
-		for (s in shapes) {
+
+		// 2) Centre-following shapes (the printed frame): the ruler recipe on
+		//    the fly — every edge resampled at the minimum screen step and
+		//    each sample projected onto the elevated terrain, so the border
+		//    and the filled polygon hug the ground instead of cutting
+		//    straight through it between the few corner vertices.
+		val following = shapes.filter { !it.originLat.isNaN() }
+		val minStep = MIN_STEP_DP * density
+		for (s in following) {
 			if (s.lats.isEmpty()) continue
-			// Shapes sent with an origin are plain offsets from the map centre
-			// they were generated for: the offset set is centre-independent
-			// (the frame always surrounds the centre), so the vertices are
-			// simply re-based onto the live tile box every frame — panning
-			// and zooming move the preview instantly, no JS round-trip.
-			val shiftLat = if (s.originLat.isNaN()) 0.0 else tileBox.latitude
-			val shiftLon = if (s.originLon.isNaN()) 0.0 else tileBox.longitude
-			if (LOG.isInfoEnabled) {
-				LOG.info("onDraw shape: pts=" + s.lats.size + " shift=" + shiftLat + "," + shiftLon
-						+ " renderer=" + (renderer != null))
-			}
+			// The vertices are offsets from the centre they were generated
+			// for; the frame always surrounds the centre, so the offset set
+			// is simply re-based onto the live tile box.
+			val shiftLat = tileBox.latitude
+			val shiftLon = tileBox.longitude
 			projectedXs.clear()
 			projectedYs.clear()
 			var prevLat = s.lats[0] + shiftLat
 			var prevLon = s.lons[0] + shiftLon
-			var prev = elevate(prevLat, prevLon)
+			var prev = elevate(prevLat, prevLon, tileBox, renderer, location31, screenPoint)
 			projectedXs.add(prev.first)
 			projectedYs.add(prev.second)
 			for (i in 1 until s.lats.size) {
 				val lat = s.lats[i] + shiftLat
 				val lon = s.lons[i] + shiftLon
-				val cur = elevate(lat, lon)
+				val cur = elevate(lat, lon, tileBox, renderer, location31, screenPoint)
 				val dist = Math.hypot((cur.first - prev.first).toDouble(),
 					(cur.second - prev.second).toDouble())
-				val steps = Math.ceil(dist / (MIN_STEP_DP * density)).toInt().coerceIn(1, MAX_SUBSTEPS)
+				val steps = ceil(dist / minStep).toInt().coerceIn(1, MAX_SUBSTEPS)
 				for (k in 1 until steps) {
 					val t = k.toDouble() / steps
-					val mid = elevate(prevLat + (lat - prevLat) * t, prevLon + (lon - prevLon) * t)
+					val mid = elevate(prevLat + (lat - prevLat) * t, prevLon + (lon - prevLon) * t,
+						tileBox, renderer, location31, screenPoint)
 					projectedXs.add(mid.first)
 					projectedYs.add(mid.second)
 				}
@@ -233,86 +306,128 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 				if (s.dashed) DashPathEffect(floatArrayOf(8 * density, 6 * density), 0f) else null
 			canvas.drawPath(path, strokePaint)
 		}
-		// Geography-anchored UTM grid: recomputed from the live tile box every
-		// frame, so it scrolls with the map content while the frame follows
-		// the centre.
-		gridSpec?.let { drawUtmGrid(canvas, tileBox, it, renderer, location31, screenPoint) }
+	}
+
+	/** Kicks off the background projection unless one is already running. */
+	private fun maybeComputeAnchored(
+		anchored: List<Shape>,
+		renderer: MapRendererView?,
+		zoom: Double,
+		version: Int
+	) {
+		synchronized(anchoredLock) {
+			if (anchoredComputing) return
+			anchoredComputing = true
+		}
+		val snapshot = anchored.map { s -> Pair(s.lats, s.lons) }
+		val tb = view?.rotatedTileBox
+		if (tb == null) {
+			synchronized(anchoredLock) { anchoredComputing = false }
+			return
+		}
+		val d = tb.density
+		val centerLat = tb.latitude
+		val centerLon = tb.longitude
+		// The pan baseline is the centre's FLAT screen position: the cached
+		// vertices are shifted by the flat centre delta, so an elevated
+		// baseline would add the centre's own elevation offset to every draw.
+		val centerPxX = tb.getPixXFromLatLon(centerLat, centerLon)
+		val centerPxY = tb.getPixYFromLatLon(centerLat, centerLon)
+		projectionExecutor.execute {
+			try {
+				val location31 = PointI()
+				val screenPoint = PointI()
+				val metersPerPx = 156543.03392 * cos(Math.toRadians(centerLat)) / Math.pow(2.0, zoom)
+				val counts = IntArray(snapshot.size)
+				val xsList = ArrayList<Float>()
+				val ysList = ArrayList<Float>()
+				for ((shapeIdx, s) in snapshot.withIndex()) {
+					val lats = s.first
+					val lons = s.second
+					if (lats.isEmpty()) continue
+					var count = 0
+					val first = elevate(lats[0], lons[0], tb, renderer, location31, screenPoint)
+					xsList.add(first.first)
+					ysList.add(first.second)
+					count++
+					for (i in 1 until lats.size) {
+						val lat = lats[i]
+						val lon = lons[i]
+						val segPrevLat = lats[i - 1]
+						val segPrevLon = lons[i - 1]
+						val segMeters = MapUtils.getDistance(segPrevLat, segPrevLon, lat, lon)
+						val stepMeters = MIN_STEP_DP.toDouble() * d * metersPerPx
+						val steps = ceil(segMeters / stepMeters).toInt().coerceIn(1, MAX_SUBSTEPS)
+						for (k in 1 until steps) {
+							val t = k.toDouble() / steps
+							val pt = elevate(
+								segPrevLat + (lat - segPrevLat) * t, segPrevLon + (lon - segPrevLon) * t,
+								tb, renderer, location31, screenPoint)
+							xsList.add(pt.first)
+							ysList.add(pt.second)
+							count++
+						}
+						val end = elevate(lat, lon, tb, renderer, location31, screenPoint)
+						xsList.add(end.first)
+						ysList.add(end.second)
+						count++
+					}
+					counts[shapeIdx] = count
+				}
+				val xs = FloatArray(xsList.size)
+				val ys = FloatArray(ysList.size)
+				for (i in xsList.indices) {
+					xs[i] = xsList[i]
+					ys[i] = ysList[i]
+				}
+				LOG.info("anchored projection done: shapes=" + snapshot.size
+						+ " pts=" + xsList.size
+						+ " first=(" + (if (xsList.isNotEmpty()) xsList[0] else 0f) + "," + (if (ysList.isNotEmpty()) ysList[0] else 0f) + ")"
+						+ " centerPx=(" + centerPxX + "," + centerPxY + ")")
+				val result = AnchoredProjection(
+					counts, xs, ys, centerLat, centerLon, centerPxX, centerPxY, zoom, d, version)
+				synchronized(anchoredLock) {
+					anchoredProjection = result
+					anchoredComputing = false
+				}
+				Handler(Looper.getMainLooper()).post { view?.refreshMap() }
+			} catch (e: Exception) {
+				LOG.warn("anchored projection failed", e)
+				synchronized(anchoredLock) { anchoredComputing = false }
+			}
+		}
 	}
 
 	/**
-	 * Draws the UTM kilometre lines visible in the current viewport. The grid
-	 * is anchored to geography: easting/northing values stay put on the
-	 * ground whatever the centre does, so panning scrolls the grid together
-	 * with the map content. Vertices are projected through the core so the
-	 * lines follow the elevated terrain on screen.
+	 * Terrain-elevated projection with the flat-map fallback (same recipe as
+	 * `NativeUtilities.getElevatedPointFromLocation`): when the core cannot
+	 * project the point (outside the rendered viewport, elevation not ready),
+	 * fall back to the flat tile-box position — never to (0, 0), which would
+	 * drag the shape to the screen's top-left corner.
 	 */
-	private fun drawUtmGrid(
-		canvas: Canvas,
-		tileBox: RotatedTileBox,
-		spec: GridSpec,
+	private fun elevate(
+		lat: Double,
+		lon: Double,
+		tileBox: RotatedTileBox?,
 		renderer: MapRendererView?,
 		location31: PointI,
 		screenPoint: PointI
-	) {
-		val zoom = tileBox.zoom + tileBox.zoomFloatPart
-		if (zoom < spec.minZoom) return
-		val halfWidthM = (spec.right - spec.left) / 2
-		val halfHeightM = (spec.top - spec.bottom) / 2
-		val (centerE, centerN) = utmForward(tileBox.latitude, tileBox.longitude, spec.zone, spec.north)
-
-		val gridPaint = Paint(strokePaint).apply {
-			color = Color.BLACK
-			strokeWidth = 1f * density
-			pathEffect = null
+	): Pair<Float, Float> {
+		var x = 0f
+		var y = 0f
+		if (tileBox != null) {
+			x = tileBox.getPixXFromLatLon(lat, lon)
+			y = tileBox.getPixYFromLatLon(lat, lon)
 		}
-		fun elevate(lat: Double, lon: Double): Pair<Float, Float> {
-			var x = tileBox.getPixXFromLatLon(lat, lon)
-			var y = tileBox.getPixYFromLatLon(lat, lon)
-			if (renderer != null) {
-				location31.x = MapUtils.get31TileNumberX(lon)
-				location31.y = MapUtils.get31TileNumberY(lat)
-				if (renderer.getElevatedPointFromLocation(location31, screenPoint, true)) {
-					x = screenPoint.x.toFloat()
-					y = screenPoint.y.toFloat()
-				}
+		if (renderer != null) {
+			location31.x = MapUtils.get31TileNumberX(lon)
+			location31.y = MapUtils.get31TileNumberY(lat)
+			if (renderer.getElevatedPointFromLocation(location31, screenPoint, true)) {
+				x = screenPoint.x.toFloat()
+				y = screenPoint.y.toFloat()
 			}
-			return Pair(x, y)
 		}
-		fun project(easting: Double, northing: Double): Pair<Float, Float> {
-			val (lat, lon) = utmInverse(spec.zone, spec.north, easting, northing)
-			return elevate(lat, lon)
-		}
-
-		// Easting lines (run north-south): sample along the viewport height.
-		val eFrom = ceil((centerE - halfWidthM) / spec.stepMeters).toInt()
-		val eTo = floor((centerE + halfWidthM) / spec.stepMeters).toInt()
-		val vSamples = ceil(tileBox.pixHeight / (MIN_STEP_DP * density)).toInt().coerceIn(2, 96)
-		for (k in eFrom..eTo) {
-			val easting = k * spec.stepMeters
-			path.reset()
-			for (v in 0..vSamples) {
-				val northing = centerN - halfHeightM + 2 * halfHeightM * v / vSamples
-				val pt = project(easting, northing)
-				if (v == 0) path.moveTo(pt.first, pt.second) else path.lineTo(pt.first, pt.second)
-			}
-			canvas.drawPath(path, gridPaint)
-		}
-
-		// Northing lines (run east-west): sample along the viewport width.
-		val nFrom = ceil((centerN - halfHeightM) / spec.stepMeters).toInt()
-		val nTo = floor((centerN + halfHeightM) / spec.stepMeters).toInt()
-		if (nTo - nFrom > 200) return // zoomed too far out for a sane density
-		val hSamples = ceil(tileBox.pixWidth / (MIN_STEP_DP * density)).toInt().coerceIn(2, 160)
-		for (k in nFrom..nTo) {
-			val northing = k * spec.stepMeters
-			path.reset()
-			for (v in 0..hSamples) {
-				val easting = centerE - halfWidthM + 2 * halfWidthM * v / hSamples
-				val pt = project(easting, northing)
-				if (v == 0) path.moveTo(pt.first, pt.second) else path.lineTo(pt.first, pt.second)
-			}
-			canvas.drawPath(path, gridPaint)
-		}
+		return Pair(x, y)
 	}
 
 	override fun drawInScreenPixels(): Boolean = false
@@ -324,65 +439,5 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 		/** A projected jump beyond this multiple of the typical step is a break. */
 		private const val PROJECTED_STEP_SLACK = 4f
 		private const val MAX_SUBSTEPS = 128
-
-		// WGS84 UTM (standard Transverse Mercator series, k0 = 0.9996).
-		private const val UTM_A = 6378137.0
-		private const val UTM_E2 = 0.0066943799901413165
-		private const val UTM_EP2 = UTM_E2 / (1 - UTM_E2)
-		private const val UTM_K0 = 0.9996
-
-		/** lat/lon (degrees) -> easting/northing (meters) in the given zone. */
-		private fun utmForward(latDeg: Double, lonDeg: Double, zone: Int, north: Boolean): Pair<Double, Double> {
-			val phi = Math.toRadians(latDeg)
-			val lambda = Math.toRadians(lonDeg)
-			val lambda0 = Math.toRadians(zone * 6.0 - 183.0)
-			val sinPhi = sin(phi)
-			val cosPhi = cos(phi)
-			val tanPhi = tan(phi)
-			val n = UTM_A / sqrt(1 - UTM_E2 * sinPhi * sinPhi)
-			val t = tanPhi * tanPhi
-			val c = UTM_EP2 * cosPhi * cosPhi
-			val aa = cosPhi * (lambda - lambda0)
-			val m = UTM_A * (
-					(1 - UTM_E2 / 4 - 3 * UTM_E2 * UTM_E2 / 64 - 5 * UTM_E2 * UTM_E2 * UTM_E2 / 256) * phi
-							- (3 * UTM_E2 / 8 + 3 * UTM_E2 * UTM_E2 / 32 + 45 * UTM_E2 * UTM_E2 * UTM_E2 / 1024) * sin(2 * phi)
-							+ (15 * UTM_E2 * UTM_E2 / 256 + 45 * UTM_E2 * UTM_E2 * UTM_E2 / 1024) * sin(4 * phi)
-							- (35 * UTM_E2 * UTM_E2 * UTM_E2 / 3072) * sin(6 * phi)
-					)
-			val easting = UTM_K0 * n * (aa + (1 - t + c) * aa * aa * aa / 6 +
-					(5 - 18 * t + t * t + 72 * c - 58 * UTM_EP2) * aa.pow(5) / 120) + 500000.0
-			val falseNorthing = if (north) 0.0 else 10000000.0
-			val northing = UTM_K0 * (m + n * tanPhi * (aa * aa / 2 +
-					(5 - t + 9 * c + 4 * c * c) * aa.pow(4) / 24 +
-					(61 - 58 * t + t * t + 600 * c - 330 * UTM_EP2) * aa.pow(6) / 720)) + falseNorthing
-			return Pair(easting, northing)
-		}
-
-		/** easting/northing (meters) -> lat/lon (degrees) in the given zone. */
-		private fun utmInverse(zone: Int, north: Boolean, easting: Double, northing: Double): Pair<Double, Double> {
-			val x = easting - 500000.0
-			val falseNorthing = if (north) 0.0 else 10000000.0
-			val m = (northing - falseNorthing) / UTM_K0
-			val mu = m / (UTM_A * (1 - UTM_E2 / 4 - 3 * UTM_E2 * UTM_E2 / 64 - 5 * UTM_E2 * UTM_E2 * UTM_E2 / 256))
-			val e1 = (1 - sqrt(1 - UTM_E2)) / (1 + sqrt(1 - UTM_E2))
-			val phi1 = mu + (3 * e1 / 2 - 27 * e1 * e1 * e1 / 32) * sin(2 * mu) +
-					(21 * e1 * e1 / 16 - 55 * e1 * e1 * e1 * e1 / 32) * sin(4 * mu) +
-					(151 * e1 * e1 * e1 / 96) * sin(6 * mu) +
-					(1097 * e1 * e1 * e1 * e1 / 512) * sin(8 * mu)
-			val sin1 = sin(phi1)
-			val cos1 = cos(phi1)
-			val tan1 = tan(phi1)
-			val c1 = UTM_EP2 * cos1 * cos1
-			val t1 = tan1 * tan1
-			val n1 = UTM_A / sqrt(1 - UTM_E2 * sin1 * sin1)
-			val r1 = UTM_A * (1 - UTM_E2) / (1 - UTM_E2 * sin1 * sin1).pow(1.5)
-			val d = x / (n1 * UTM_K0)
-			val lat = phi1 - (n1 * tan1 / r1) * (d * d / 2 -
-					(5 + 3 * t1 + 10 * c1 - 4 * c1 * c1 - 9 * UTM_EP2) * d.pow(4) / 24 +
-					(61 + 90 * t1 + 298 * c1 + 45 * t1 * t1 - 252 * UTM_EP2 - 3 * c1 * c1) * d.pow(6) / 720)
-			val lon = (d - (1 + 2 * t1 + c1) * d.pow(3) / 6 +
-					(5 - 2 * c1 + 28 * t1 - 3 * c1 * c1 + 8 * UTM_EP2 + 24 * t1 * t1) * d.pow(5) / 120) / cos1
-			return Pair(Math.toDegrees(lat), Math.toDegrees(lon) + zone * 6.0 - 183.0)
-		}
 	}
 }

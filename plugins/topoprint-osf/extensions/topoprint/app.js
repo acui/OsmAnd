@@ -104,7 +104,7 @@
 			custom ? settings.customWidthMm : 0, custom ? settings.customHeightMm : 0);
 	}
 
-	/** Live preview: the printed frame on the map (black frame + grid). */
+	/** Live preview: the printed frame on the map (border + fill only). */
 	function updateOverlay() {
 		updateSummary();
 		if (!osmand || !mapCenter) return;
@@ -127,37 +127,17 @@
 		// Everything is sent relative to the current centre: the native layer
 		// shifts the whole set onto whatever the centre is at draw time.
 		var origin = { lat: mapCenter.lat, lon: mapCenter.lon };
-		console.log('tp: setOverlay origin ' + origin.lat + ',' + origin.lon + ' zone ' + geom.bbox.zoneNumber + ' grid ' + geom.gridStep + 'm');
+		console.log('tp: setOverlay origin ' + origin.lat + ',' + origin.lon + ' zone ' + geom.bbox.zoneNumber);
 		osmand.setOverlay({
-			origin: origin,
 			shapes: [{
 				type: 'polygon',
 				points: framePoints(geom, origin),
 				stroke: '#000000',
-				width: 2
-			}],
-			// The UTM grid is anchored to geography, not to the moving centre:
-			// the native layer draws the visible part of the grid every frame
-			// from the live tile box, so it stays glued to the map while the
-			// frame (a preview of what would be printed) follows the centre.
-			grid: {
-				zone: geom.bbox.zoneNumber,
-				north: geom.bbox.zoneLetter >= 'N',
-				stepMeters: geom.gridStep,
-				left: geom.bbox.left,
-				right: geom.bbox.right,
-				bottom: geom.bbox.bottom,
-				top: geom.bbox.top,
-				minZoom: gridMinZoomLevel(geom.gridStep, mapCenter.lat)
-			}
+				fill: '#3332CD32',
+				width: 2,
+				origin: origin
+			}]
 		}).catch(function () {});
-	}
-
-	/** Smallest tile zoom where the grid step spans at least ~8 screen px. */
-	function gridMinZoomLevel(stepMeters, latitude) {
-		var equatorMpp = 40075016.686 * Math.cos(latitude * Math.PI / 180) / 256;
-		var zoom = Math.ceil(Math.log2(8 * equatorMpp / stepMeters));
-		return Math.max(8, Math.min(19, zoom));
 	}
 
 	/** Frame corners in lat/lon: the UTM bbox rectangle of the sheet. */
