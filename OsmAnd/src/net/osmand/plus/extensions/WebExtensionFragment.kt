@@ -51,6 +51,7 @@ class WebExtensionFragment : Fragment() {
 	private var webView: WebView? = null
 	private var panel: FrameLayout? = null
 	private var panelFraction = 0f
+	private var sidePanel = false
 	private var lastMapSignature: String? = null
 	private var lastEmitElapsed = 0L
 	private val handler = Handler(Looper.getMainLooper())
@@ -116,8 +117,10 @@ class WebExtensionFragment : Fragment() {
 		this.panel = panel
 		panelFraction = extension.panelHeight
 		root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.BOTTOM))
-		root.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-			if (bottom - top != oldBottom - oldTop) applyPanelHeight()
+		root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+			if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+				applyPanelLayout()
+			}
 		}
 
 		WebView.setWebContentsDebuggingEnabled(Version.isDeveloperVersion(app))
@@ -181,14 +184,20 @@ class WebExtensionFragment : Fragment() {
 	fun getMapState(): JSONObject {
 		val state = JSONObject()
 		val tb = mapView?.rotatedTileBox ?: return state
-		val visibleHeight = tb.pixHeight - (panel?.height ?: 0)
+		val pw = panel?.width ?: 0
+		val ph = panel?.height ?: 0
+		// The map's visible rectangle excludes the panel side it is docked to.
+		val visibleWidth = if (sidePanel) tb.pixWidth - pw else tb.pixWidth
+		val visibleHeight = if (sidePanel) tb.pixHeight else tb.pixHeight - ph
+		val visibleCx = if (sidePanel) tb.pixWidth - visibleWidth / 2f else tb.pixWidth / 2f
+		val visibleCy = visibleHeight / 2f
 		val bounds = tb.latLonBounds
 		val center = JSONObject()
-			.put("lat", tb.getLatFromPixel(tb.pixWidth / 2f, visibleHeight / 2f))
-			.put("lon", tb.getLonFromPixel(tb.pixWidth / 2f, visibleHeight / 2f))
+			.put("lat", tb.getLatFromPixel(visibleCx, visibleCy))
+			.put("lon", tb.getLonFromPixel(visibleCx, visibleCy))
 		return state
-			.put("lat", tb.latitude)
-			.put("lon", tb.longitude)
+			.put("lat", center.getDouble("lat"))
+			.put("lon", center.getDouble("lon"))
 			.put("zoom", tb.zoom + tb.zoomFloatPart)
 			.put("rotate", tb.rotate.toDouble())
 			.put("width", tb.pixWidth)
@@ -207,16 +216,38 @@ class WebExtensionFragment : Fragment() {
 
 	fun setPanelHeight(fraction: Float) {
 		panelFraction = fraction.coerceIn(MIN_PANEL_HEIGHT, 1f)
-		applyPanelHeight()
+		applyPanelLayout()
 	}
 
-	private fun applyPanelHeight() {
+	/**
+	 * The panel fills the fraction of the shorter screen axis on the side
+	 * where it leaves the map the most room: bottom in portrait, left in
+	 * landscape (a bottom sheet would hide the horizon there).
+	 */
+	private fun applyPanelLayout() {
 		val root = view ?: return
 		val panel = panel ?: return
-		if (root.height == 0) return
+		val context = context ?: return
+		if (root.height == 0 || root.width == 0) return
+		sidePanel = root.width > root.height
 		val lp = panel.layoutParams as FrameLayout.LayoutParams
-		lp.height = (root.height * panelFraction).toInt()
+		if (sidePanel) {
+			lp.gravity = Gravity.START
+			lp.width = (root.width * panelFraction).toInt()
+			lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+			// The full-height side panel starts under the status bar.
+			lp.topMargin = AndroidUtils.getStatusBarHeight(context)
+		} else {
+			lp.gravity = Gravity.BOTTOM
+			lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+			lp.height = (root.height * panelFraction).toInt()
+		}
 		panel.layoutParams = lp
+		// Centre the extension's preview content in the map area that is not
+		// covered by the panel (half the panel size, on the docked side).
+		overlayLayer?.setPreviewCenterOffset(
+			if (sidePanel) lp.width / 2f else 0f,
+			if (sidePanel) 0f else lp.height / 2f)
 	}
 
 	fun print(title: String) {

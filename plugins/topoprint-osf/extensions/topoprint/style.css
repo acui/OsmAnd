@@ -49,8 +49,14 @@ html, body {
    map is visible while the sheet settings stay one tap away. */
 body.collapsed .card,
 body.collapsed .bridge-warning,
-body.collapsed .utm-readout { display: none !important; }
+body.collapsed .utm-readout,
+body.collapsed #btn-generate,
+body.collapsed .progress-row,
+body.collapsed .error-text { display: none !important; }
 body.collapsed .panel-summary { display: block; }
+/* Landscape docks the panel on the left: the collapsed strip only keeps
+   the header row (title + toggle), the summary would wrap for nothing. */
+body.landscape.collapsed .panel-summary { display: none; }
 body.collapsed #app { padding: 8px 14px 10px; }
 .panel-title { display: flex; align-items: center; gap: 8px; }
 .panel-title h1 {

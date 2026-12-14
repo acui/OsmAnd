@@ -64,6 +64,11 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 
 	@Volatile
 	private var shapes: List<Shape> = emptyList()
+	/** Preview centre as a pixel offset from the tile-box centre (panel inset). */
+	@Volatile
+	private var previewOffsetX = 0f
+	@Volatile
+	private var previewOffsetY = 0f
 
 	@Volatile
 	private var shapesVersion = 0
@@ -96,6 +101,12 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 	 * re-centred on the live map centre every frame (the preview frame); plain
 	 * lat/lon shapes stay anchored to geography.
 	 */
+	/** Called by the hosting fragment when the panel inset changes. */
+	fun setPreviewCenterOffset(offsetX: Float, offsetY: Float) {
+		previewOffsetX = offsetX
+		previewOffsetY = offsetY
+	}
+
 	fun setShapes(json: JSONObject) {
 		LOG.info("setShapes: version=" + (shapesVersion + 1))
 		val list = mutableListOf<Shape>()
@@ -211,10 +222,13 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 		for (s in following) {
 			if (s.lats.isEmpty()) continue
 			// The vertices are offsets from the centre they were generated
-			// for; the frame always surrounds the centre, so the offset set
-			// is simply re-based onto the live tile box.
-			val shiftLat = tileBox.latitude
-			val shiftLon = tileBox.longitude
+			// for; the offset set is re-based onto the live preview centre —
+			// the tile-box centre shifted into the area not covered by the
+			// extension's panel (bottom in portrait, left in landscape).
+			val centreX = tileBox.pixWidth / 2f + previewOffsetX
+			val centreY = tileBox.pixHeight / 2f + previewOffsetY
+			val shiftLat = tileBox.getLatFromPixel(centreX, centreY)
+			val shiftLon = tileBox.getLonFromPixel(centreX, centreY)
 			projectedXs.clear()
 			projectedYs.clear()
 			var prevLat = s.lats[0] + shiftLat

@@ -60,6 +60,14 @@
 	// Collapsed panel: only the header bar + Generate stay on screen, so the
 	// map and its dashed sheet frame are visible while adjusting nothing.
 	var collapsed = false;
+	// Panel dock fraction per orientation: bottom height in portrait, left
+	// width in landscape (the native side picks the dock side from the
+	// screen aspect).
+	var PANEL = {
+		portrait: { expanded: 0.62, collapsed: 0.06 },
+		landscape: { expanded: 0.42, collapsed: 0.16 }
+	};
+	var uiOrientation = '';
 
 	function updateSummary() {
 		var el = $('panel-summary');
@@ -82,10 +90,26 @@
 		updateSummary();
 		// The panel is an app-side FrameLayout; shrinking it is the only way to
 		// give the map (and the frame overlay) room on screen.
-		if (osmand && osmand.setPanel) {
-			osmand.setPanel({ height: on ? 0.06 : 0.62 }).catch(function () {});
-		}
+		applyPanelFraction();
 		if (on) updateOverlay();
+	}
+
+	/** Pushes the orientation-appropriate dock fraction to the native panel. */
+	function applyPanelFraction() {
+		if (!osmand || !osmand.setPanel) return;
+		var mode = uiOrientation || 'portrait';
+		osmand.setPanel({ height: PANEL[mode][collapsed ? 'collapsed' : 'expanded'] })
+			.catch(function () {});
+	}
+
+	/** Switches the panel styling and dock fraction when the screen rotates. */
+	function applyUiOrientation() {
+		if (!mapCenter) return;
+		var mode = mapCenter.width > mapCenter.height ? 'landscape' : 'portrait';
+		if (mode === uiOrientation) return;
+		uiOrientation = mode;
+		document.body.classList.toggle('landscape', mode === 'landscape');
+		applyPanelFraction();
 	}
 
 	function updateReadout() {
@@ -490,13 +514,17 @@
 			return;
 		}
 		osmand.getMap().then(function (state) {
-			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom };
+			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom,
+				width: state.width, height: state.height };
+			applyUiOrientation();
 			updateReadout(); updateOverlay();
 		}).catch(function () {});
 		osmand.on('render-progress', onRenderProgress);
 		osmand.on('map', function (state) {
 			console.log('tp: map event ' + state.lat + ',' + state.lon + ' z' + state.zoom);
-			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom };
+			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom,
+				width: state.width, height: state.height };
+			applyUiOrientation();
 			updateReadout(); updateOverlay();
 		});
 	}
