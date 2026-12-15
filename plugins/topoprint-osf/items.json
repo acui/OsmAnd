@@ -9,13 +9,17 @@
 				"en": "Print topographic map sheets: UTM kilometre grid, scale bars, declination compass and terrain shading, rendered from the current OsmAnd map.",
 				"zh-rCN": "打印地形图图幅：UTM 公里网格、比例尺、磁偏角图示与地形阴影，由当前 OsmAnd 地图渲染。"
 			},
-			"icon": {"en": "ic_plugin_srtm"}
+			"icon": {"en": "ic_action_printer.png"}
 		},
 		{
 			"type": "FILE",
 			"pluginId": "topoprint",
-			"subtype": "other",
 			"file": "extensions/topoprint"
+		},
+		{
+			"type": "FILE",
+			"pluginId": "topoprint",
+			"file": "plugins/topoprint"
 		},
 		{
 			"type": "QUICK_ACTIONS",
@@ -24,7 +28,7 @@
 				"id": "topoprint",
 				"name": "TopoPrint",
 				"enabled": true,
-				"icon": "ic_plugin_srtm"
+				"icon": "ic_action_printer"
 			},
 			"items": [
 				{

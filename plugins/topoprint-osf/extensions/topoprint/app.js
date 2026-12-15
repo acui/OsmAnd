@@ -22,12 +22,11 @@
 		scaleDenominator: 25000,
 		dpi: 300,
 		projection: 'spherical',
-		terrainMode: 'app', // app | custom | off
-		terrainExaggeration: null,
-		terrainShadows: null,
+		symbolsScale: 1, // map symbol/label size multiplier
 		customWidthMm: 400,
 		customHeightMm: 600,
-		label: 'map'
+		label: 'map',
+		trackTitle: true // keep the title at the map's UTM position
 	};
 
 	function loadSettings() {
@@ -62,11 +61,15 @@
 	var collapsed = false;
 	// Panel dock fraction per orientation: bottom height in portrait, left
 	// width in landscape (the native side picks the dock side from the
-	// screen aspect).
+	// screen aspect). The expanded size adapts to the content: the smallest
+	// fraction that fits it, within the per-mode bounds.
 	var PANEL = {
-		portrait: { expanded: 0.62, collapsed: 0.06 },
-		landscape: { expanded: 0.42, collapsed: 0.16 }
+		portrait: { collapsed: 0.11, expandedMax: 0.62 },
+		landscape: { collapsed: 0.16, expandedStart: 0.28, expandedMax: 0.42 }
 	};
+	var expandedByMode = { portrait: 0.62, landscape: 0.28 };
+	var fitTimer = null;
+	var fitLocked = false; // one shrink attempt per content/rotation change
 	var uiOrientation = '';
 
 	function updateSummary() {
@@ -75,11 +78,22 @@
 		el.classList.remove('hidden');
 		var paper = settings.paper === 'CUSTOM'
 			? Math.round(settings.customWidthMm) + '×' + Math.round(settings.customHeightMm) + ' mm'
-			: settings.paper;
+			: optionLabel('paper', settings.paper);
 		el.textContent = paper
 			+ ' · ' + (settings.orientation === 'PORTRAIT' ? 'portrait' : 'landscape')
 			+ ' · 1:' + String(settings.scaleDenominator).replace(/(\d)(?=(\d{3})+$)/g, '$1 ')
 			+ ' · ' + settings.dpi + ' dpi';
+		fitGenerateWidth();
+	}
+
+	/** Collapsed portrait: Generate is right-aligned and as wide as the
+	 *  settings summary on the row above it. */
+	function fitGenerateWidth() {
+		if (!collapsed || uiOrientation === 'landscape') return;
+		var summary = $('panel-summary');
+		var generate = $('btn-generate');
+		// scrollWidth = the summary's natural, untruncated width.
+		generate.style.minWidth = summary.scrollWidth + 'px';
 	}
 
 	function setCollapsed(on) {
@@ -88,18 +102,118 @@
 		var btn = $('btn-collapse');
 		if (btn) btn.textContent = on ? 'Settings' : 'Preview';
 		updateSummary();
+		relocateQuickControls();
 		// The panel is an app-side FrameLayout; shrinking it is the only way to
 		// give the map (and the frame overlay) room on screen.
 		applyPanelFraction();
 		if (on) updateOverlay();
 	}
 
+	/** Collapsed portrait preview keeps the controls reachable in two
+	 * rows — [title input | summary] over [track switch | Generate]: the
+	 * same single instances are moved into the quick bar and back. */
+	function relocateQuickControls() {
+		var bar = $('quick-bar');
+		var row1 = $('quick-row1');
+		var row2 = $('quick-row2');
+		var label = $('in-label');
+		var generate = $('btn-generate');
+		var summary = $('panel-summary');
+		var track = $('track-row');
+		if (collapsed) {
+			if (uiOrientation === 'landscape') {
+				// Side strip: four stacked rows — summary, labelled title,
+				// track switch, Generate (Title keeps its label here).
+				row1.appendChild(summary);
+				row2.appendChild(track);
+				bar.appendChild(generate);
+				$('label-cell').appendChild(label);
+				bar.insertBefore($('label-cell'), row2);
+			} else {
+				row1.appendChild(label);
+				row1.appendChild(summary);
+				row2.appendChild(track);
+				row2.appendChild(generate);
+				fitGenerateWidth();
+			}
+			bar.classList.remove('hidden');
+		} else {
+			bar.classList.add('hidden');
+			$('label-cell').appendChild(label);
+			document.querySelector('.settings-grid').appendChild($('label-cell'));
+			$('generate-home').appendChild(generate);
+			generate.style.minWidth = '';
+			document.querySelector('.settings-grid').appendChild(track);
+			document.querySelector('.panel-header').appendChild(summary);
+		}
+	}
+
 	/** Pushes the orientation-appropriate dock fraction to the native panel. */
 	function applyPanelFraction() {
 		if (!osmand || !osmand.setPanel) return;
 		var mode = uiOrientation || 'portrait';
-		osmand.setPanel({ height: PANEL[mode][collapsed ? 'collapsed' : 'expanded'] })
-			.catch(function () {});
+		var fraction = collapsed ? PANEL[mode].collapsed : expandedByMode[mode];
+		osmand.setPanel({ height: fraction }).catch(function () {});
+		if (!collapsed) scheduleFit();
+	}
+
+	/**
+	 * Keeps the expanded panel as small as the content allows: portrait
+	 * scales the bottom-sheet height to the measured content; landscape
+	 * starts narrow and widens only while the content overflows the height
+	 * (one guarded shrink attempt per content change keeps it minimal).
+	 */
+	function scheduleFit() {
+		fitLocked = false;
+		clearTimeout(fitTimer);
+		fitTimer = setTimeout(fitPanelOnce, 180);
+	}
+
+	function contentHeightPx() {
+		// documentElement.scrollHeight clamps to the viewport when the
+		// content is shorter — measure the content container instead.
+		var app = document.getElementById('app');
+		if (app) return app.offsetHeight;
+		var doc = document.documentElement;
+		return Math.max(doc.scrollHeight, doc.body ? doc.body.scrollHeight : 0);
+	}
+
+	function fitPanelOnce() {
+		if (collapsed || !osmand || !osmand.setPanel) return;
+		var mode = uiOrientation || 'portrait';
+		var viewport = window.innerHeight || 0;
+		var content = contentHeightPx();
+		// The WebView may not have laid out yet (fresh open, rotation):
+		// keep retrying instead of fitting to a meaningless measurement.
+		if (viewport < 50 || content < 50) { scheduleFitPass(); return; }
+		var current = expandedByMode[mode];
+		if (mode === 'portrait') {
+			var needed = current * content / viewport;
+			needed = Math.min(PANEL.portrait.expandedMax,
+				Math.max(PANEL.portrait.collapsed + 0.04, needed));
+			if (Math.abs(needed - current) > 0.01) {
+				expandedByMode[mode] = needed;
+				osmand.setPanel({ height: needed }).catch(function () {});
+				scheduleFitPass();
+			}
+		} else if (content > viewport + 4 && current < PANEL.landscape.expandedMax) {
+			expandedByMode[mode] = Math.min(PANEL.landscape.expandedMax, current + 0.05);
+			osmand.setPanel({ height: expandedByMode[mode] }).catch(function () {});
+			scheduleFitPass();
+		} else if (!fitLocked && content < viewport - 60
+				&& current > PANEL.landscape.expandedStart) {
+			// One shrink attempt; if the narrower width makes the content
+			// overflow again, the widen branch restores it and locks.
+			fitLocked = true;
+			expandedByMode[mode] = Math.max(PANEL.landscape.expandedStart, current - 0.05);
+			osmand.setPanel({ height: expandedByMode[mode] }).catch(function () {});
+			scheduleFitPass();
+		}
+	}
+
+	function scheduleFitPass() {
+		clearTimeout(fitTimer);
+		fitTimer = setTimeout(fitPanelOnce, 180);
 	}
 
 	/** Switches the panel styling and dock fraction when the screen rotates. */
@@ -109,6 +223,7 @@
 		if (mode === uiOrientation) return;
 		uiOrientation = mode;
 		document.body.classList.toggle('landscape', mode === 'landscape');
+		fitLocked = false;
 		applyPanelFraction();
 	}
 
@@ -119,6 +234,33 @@
 		el.textContent = mapCenter.lat.toFixed(5) + ', ' + mapCenter.lon.toFixed(5)
 			+ '  ·  ' + utm.zoneNumber + Utm.latitudeBand(mapCenter.lat)
 			+ '  E ' + Math.trunc(utm.easting) + '  N ' + Math.trunc(utm.northing);
+		updateDefaultLabel(utm);
+	}
+
+	/** `46R_325600_3260000` — the live map centre as a file-name-safe tag. */
+	function utmLabel(utm) {
+		return utm.zoneNumber + Utm.latitudeBand(mapCenter.lat)
+			+ '_' + Math.trunc(utm.easting) + '_' + Math.trunc(utm.northing);
+	}
+
+	function updateDefaultLabel(utm) {
+		if (!settings.trackTitle) return;
+		settings.label = utmLabel(utm);
+		$('in-label').value = settings.label;
+	}
+
+	/** Toggles following the map's UTM position; turning it on replaces
+	 *  the title with the current position right away. */
+	function setTrackTitle(on) {
+		settings.trackTitle = on;
+		var cb = $('cb-track');
+		if (cb) cb.checked = on;
+		if (on && mapCenter) {
+			var utm = Utm.fromLatLon(mapCenter.lat, mapCenter.lon);
+			settings.label = utmLabel(utm);
+			$('in-label').value = settings.label;
+		}
+		persistSettings();
 	}
 
 	function currentGeometry() {
@@ -237,21 +379,6 @@
 		}
 	}
 
-	function terrainOptions() {
-		if (settings.terrainMode === 'off') return { disabled: true };
-		if (settings.terrainMode === 'custom') {
-			var t = {};
-			if (settings.terrainExaggeration != null && !isNaN(settings.terrainExaggeration)) {
-				t.exaggeration = settings.terrainExaggeration;
-			}
-			if (settings.terrainShadows != null && !isNaN(settings.terrainShadows)) {
-				t.shadows = settings.terrainShadows;
-			}
-			return t;
-		}
-		return {}; // follow the app's terrain settings
-	}
-
 	function generate() {
 		if (!osmand) { showError('No OsmAnd bridge.'); return; }
 		if (!mapCenter) { showError('Map position unavailable.'); return; }
@@ -291,7 +418,8 @@
 					frameWidth: geom.layout.mapWidthMm * geom.scaleDenominator / 1000.0,
 					frameHeight: geom.layout.mapHeightMm * geom.scaleDenominator / 1000.0,
 					spherical: settings.projection === 'spherical',
-					terrain: terrainOptions()
+					symbolsScale: settings.symbolsScale,
+					terrain: {} // follow the app's own terrain settings
 				};
 				return osmand.renderMap(request).then(function (render) {
 					return composeSheet(geom, render);
@@ -356,9 +484,17 @@
 			+ ' · rendered in ' + (renderResult.ms / 1000).toFixed(1) + ' s';
 	}
 
+	function escapeRegExp(s) {
+		return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	}
+
 	function withEmbeddedBasemap() {
 		// The saved SVG must be self-contained: fetch the render PNG through
-		// the app's local file server and embed it as a data URI.
+		// the app's local file server and embed it as a data URI. The image
+		// element carries both xlink:href and the SVG2 plain href — modern
+		// renderers prefer the plain one, so BOTH must be replaced. Note a
+		// plain 'href="' replace would also match inside 'xlink:href="',
+		// leaving the SVG2 href pointing at the app-only URL.
 		return fetch(sheet.renderUrl).then(function (response) {
 			if (!response.ok) throw new Error('basemap fetch failed');
 			return response.blob();
@@ -370,8 +506,10 @@
 				reader.readAsDataURL(blob);
 			});
 		}).then(function (dataUri) {
-			return sheet.svg.replace('href="' + sheet.renderUrl + '"', 'href="' + dataUri + '"')
-				.replace('xlink:href="' + sheet.renderUrl + '"', 'xlink:href="' + dataUri + '"');
+			var re = new RegExp('(xlink:href|href)="' + escapeRegExp(sheet.renderUrl) + '"', 'g');
+			return sheet.svg.replace(re, function (match, attr) {
+				return attr + '="' + dataUri + '"';
+			});
 		});
 	}
 
@@ -382,7 +520,8 @@
 			return osmand.saveFile({ name: sheet.fileName + '.svg', text: svgText });
 		}).then(function (saved) {
 			setProgress('');
-			if (osmand.toast) osmand.toast('Saved ' + saved.path);
+			if (saved.cancelled) return;
+			if (osmand.toast) osmand.toast('Saved ' + (saved.path || saved.uri));
 		}).catch(function (error) {
 			setProgress('');
 			if (osmand.toast) osmand.toast('Save failed: ' + error.message);
@@ -396,7 +535,8 @@
 			return osmand.saveFile({ name: sheet.fileName + '.svg', text: svgText });
 		}).then(function (saved) {
 			setProgress('');
-			return osmand.share({ path: saved.path, mime: 'image/svg+xml' });
+			if (saved.cancelled) return null;
+			return osmand.share({ path: saved.path, uri: saved.uri, mime: 'image/svg+xml' });
 		}).catch(function (error) {
 			setProgress('');
 			if (osmand.toast) osmand.toast('Share failed: ' + error.message);
@@ -409,79 +549,70 @@
 	}
 
 	// ----------------------------------------------------------------- init
+	/** Styles the panel with the app's own palette (light/dark + accent). */
+	function applyTheme(theme) {
+		if (!theme) return;
+		var style = document.documentElement.style;
+		style.setProperty('--primary', theme.accent);
+		style.setProperty('--primary-dark', theme.accentSecondary);
+		style.setProperty('--bg', theme.background);
+		style.setProperty('--surface', theme.surface);
+		style.setProperty('--text', theme.text);
+		style.setProperty('--text-secondary', theme.textSecondary);
+		style.setProperty('--divider', theme.divider);
+		document.body.classList.toggle('night', !!theme.night);
+	}
+
 	function initUi() {
 		$('btn-collapse').addEventListener('click', function () {
 			setCollapsed(!collapsed);
 		});
-		// Paper segmented (+ custom sizes row).
-		segment('seg-paper', settings.paper, function (value) {
-			settings.paper = value;
-			$('custom-paper').classList.toggle('hidden', value !== 'CUSTOM');
-			persistSettings(); updateOverlay();
-		});
-		segment('seg-orientation', settings.orientation, function (value) {
-			settings.orientation = value; persistSettings(); updateOverlay();
-		});
-		segment('seg-dpi', String(settings.dpi), function (value) {
-			settings.dpi = parseInt(value, 10); persistSettings();
-		});
-		segment('seg-projection', settings.projection, function (value) {
-			settings.projection = value; persistSettings();
-		});
-		segment('seg-terrain', settings.terrainMode, function (value) {
-			settings.terrainMode = value;
-			$('terrain-custom').classList.toggle('hidden', value !== 'custom');
-			persistSettings();
-		});
 
-		var scaleSelect = $('sel-scale');
-		G.SUPPORTED_SCALES.forEach(function (scale) {
-			var option = document.createElement('option');
-			option.value = String(scale);
-			option.textContent = '1:' + scale.toLocaleString('en-US');
-			scaleSelect.appendChild(option);
-		});
-		scaleSelect.value = String(settings.scaleDenominator);
-		if (scaleSelect.selectedIndex < 0) {
-			scaleSelect.value = '25000';
-			settings.scaleDenominator = 25000;
-		}
-		scaleSelect.addEventListener('change', function () {
-			settings.scaleDenominator = parseInt(scaleSelect.value, 10);
-			persistSettings(); updateOverlay();
-		});
+		// Settings grid: icon cells, paired where they belong together.
+		// Multi-option cells open the picker; two-option cells toggle.
+		bindSettingRow('cell-paper', 'paper', 'Paper', null, updateOverlay);
+		bindToggleRow('cell-orientation', 'orientation', ['PORTRAIT', 'LANDSCAPE'], updateOverlay);
+		bindSettingRow('cell-scale', 'scaleDenominator', 'Scale', parseInt, updateOverlay);
+		bindSettingRow('cell-dpi', 'dpi', 'Basemap resolution', parseInt);
+		bindToggleRow('cell-projection', 'projection', ['spherical', 'mercator']);
+		bindSettingRow('cell-symbols', 'symbolsScale', 'Symbols size', parseFloat);
 
 		$('custom-w').value = settings.customWidthMm;
 		$('custom-h').value = settings.customHeightMm;
 		$('custom-w').addEventListener('change', function () {
 			settings.customWidthMm = parseFloat($('custom-w').value) || 400;
-			persistSettings(); updateOverlay();
+			persistSettings(); updateOverlay(); refreshSettingValues();
 		});
 		$('custom-h').addEventListener('change', function () {
 			settings.customHeightMm = parseFloat($('custom-h').value) || 600;
-			persistSettings(); updateOverlay();
+			persistSettings(); updateOverlay(); refreshSettingValues();
 		});
-
-		$('terrain-exag').value = settings.terrainExaggeration == null ? '' : settings.terrainExaggeration;
-		$('terrain-shadows').value = settings.terrainShadows == null ? '' : settings.terrainShadows;
-		$('terrain-exag').addEventListener('change', function () {
-			var v = parseFloat($('terrain-exag').value);
-			settings.terrainExaggeration = isNaN(v) ? null : v;
-			persistSettings();
-		});
-		$('terrain-shadows').addEventListener('change', function () {
-			var v = parseFloat($('terrain-shadows').value);
-			settings.terrainShadows = isNaN(v) ? null : Math.min(Math.max(v, 0), 100);
-			persistSettings();
-		});
-		$('custom-paper').classList.toggle('hidden', settings.paper !== 'CUSTOM');
-		$('terrain-custom').classList.toggle('hidden', settings.terrainMode !== 'custom');
 
 		$('in-label').value = settings.label;
+		$('in-label').addEventListener('focus', function () {
+			// Selecting on focus: typing right away replaces the whole tag.
+			this.select();
+		});
+		$('in-label').addEventListener('input', function () {
+			// Any manual edit (typing or clearing) stops the tracking, so
+			// keystrokes are never overwritten by a map update; the
+			// "Use map position" switch turns it back on.
+			if (settings.trackTitle) setTrackTitle(false);
+		});
 		$('in-label').addEventListener('change', function () {
 			settings.label = $('in-label').value.trim() || 'map';
 			persistSettings();
 		});
+		var trackBox = $('cb-track');
+		trackBox.checked = !!settings.trackTitle;
+		trackBox.addEventListener('change', function () {
+			setTrackTitle(trackBox.checked);
+		});
+
+		$('option-dialog').addEventListener('click', function (event) {
+			if (event.target === this) closeOptionDialog();
+		});
+		refreshSettingValues();
 
 		$('btn-generate').addEventListener('click', generate);
 		$('btn-back').addEventListener('click', function () { showScreen('settings'); });
@@ -490,18 +621,118 @@
 		$('btn-share').addEventListener('click', shareSheet);
 	}
 
-	function segment(id, activeValue, onPick) {
-		var root = $(id);
-		Array.prototype.forEach.call(root.querySelectorAll('button'), function (button) {
-			button.classList.toggle('active', button.dataset.value === activeValue);
-			button.addEventListener('click', function () {
-				Array.prototype.forEach.call(root.querySelectorAll('button'), function (b) {
-					b.classList.remove('active');
-				});
-				button.classList.add('active');
-				onPick(button.dataset.value);
+	// ------------------------------------------- settings list + option picker
+	var SETTING_OPTIONS = {
+		paper: function () {
+			return [
+				{ value: 'A3', label: 'A3' },
+				{ value: 'A4', label: 'A4' },
+				{ value: 'A5', label: 'A5' },
+				{ value: 'LETTER', label: 'Letter' },
+				{ value: 'PHOTO_4X6', label: 'Photo 4×6"' },
+				{ value: 'PHOTO_5X7', label: 'Photo 5×7"' },
+				{ value: 'PHOTO_8X10', label: 'Photo 8×10"' },
+				{ value: 'CUSTOM', label: 'Custom size' }
+			];
+		},
+		orientation: function () {
+			return [
+				{ value: 'PORTRAIT', label: 'Portrait' },
+				{ value: 'LANDSCAPE', label: 'Landscape' }
+			];
+		},
+		scaleDenominator: function () {
+			return G.SUPPORTED_SCALES.map(function (scale) {
+				return { value: String(scale), label: '1:' + scale.toLocaleString('en-US') };
+			});
+		},
+		dpi: function () {
+			return G.SUPPORTED_DPI.map(function (dpi) {
+				return { value: String(dpi), label: dpi + ' dpi' };
+			});
+		},
+		projection: function () {
+			return [
+				{ value: 'spherical', label: 'Spherical' },
+				{ value: 'mercator', label: 'Mercator' }
+			];
+		},
+		symbolsScale: function () {
+			return [
+				{ value: '0.75', label: '0.75×' },
+				{ value: '1', label: '1×' },
+				{ value: '1.25', label: '1.25×' },
+				{ value: '1.5', label: '1.5×' },
+				{ value: '2', label: '2×' }
+			];
+		}
+	};
+
+	function optionLabel(key, value) {
+		var options = SETTING_OPTIONS[key]();
+		for (var i = 0; i < options.length; i++) {
+			if (options[i].value === String(value)) return options[i].label;
+		}
+		return String(value);
+	}
+
+	function refreshSettingValues() {
+		$('val-paper').textContent = settings.paper === 'CUSTOM'
+			? Math.round(settings.customWidthMm) + '×' + Math.round(settings.customHeightMm) + ' mm'
+			: optionLabel('paper', settings.paper);
+		$('val-orientation').textContent = optionLabel('orientation', settings.orientation);
+		$('val-scale').textContent = '1:' + settings.scaleDenominator.toLocaleString('en-US');
+		$('val-dpi').textContent = settings.dpi + ' dpi';
+		$('val-projection').textContent = optionLabel('projection', settings.projection);
+		$('val-symbols').textContent = optionLabel('symbolsScale', settings.symbolsScale);
+		$('custom-paper').classList.toggle('hidden', settings.paper !== 'CUSTOM');
+		scheduleFit();
+	}
+
+	function bindSettingRow(rowId, key, title, parse, after) {
+		$(rowId).addEventListener('click', function () {
+			var options = SETTING_OPTIONS[key]();
+			openOptionDialog(title, options, String(settings[key]), function (value) {
+				settings[key] = parse ? parse(value) : value;
+				persistSettings();
+				refreshSettingValues();
+				if (after) after();
 			});
 		});
+	}
+
+	/** A two-option row: tapping flips the value, no picker involved. */
+	function bindToggleRow(rowId, key, values, after) {
+		$(rowId).addEventListener('click', function () {
+			var current = String(settings[key]);
+			settings[key] = values[0] === current ? values[1] : values[0];
+			persistSettings();
+			refreshSettingValues();
+			if (after) after();
+		});
+	}
+
+	function closeOptionDialog() {
+		$('option-dialog').classList.add('hidden');
+	}
+
+	function openOptionDialog(title, options, current, onPick) {
+		var container = $('dialog-options');
+		container.innerHTML = '';
+		for (var i = 0; i < options.length; i++) {
+			(function (option) {
+				var row = document.createElement('button');
+				row.className = 'option' + (option.value === String(current) ? ' selected' : '');
+				row.textContent = option.label;
+				row.addEventListener('click', function () {
+					closeOptionDialog();
+					onPick(option.value);
+				});
+				container.appendChild(row);
+			})(options[i]);
+		}
+		$('dialog-title').textContent = title;
+		$('option-dialog').classList.remove('hidden');
 	}
 
 	function initBridge() {
@@ -513,6 +744,7 @@
 			updateReadout();
 			return;
 		}
+		osmand.getTheme().then(applyTheme).catch(function () {});
 		osmand.getMap().then(function (state) {
 			mapCenter = { lat: state.lat, lon: state.lon, zoom: state.zoom,
 				width: state.width, height: state.height };

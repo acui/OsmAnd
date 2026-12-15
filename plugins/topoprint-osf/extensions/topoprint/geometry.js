@@ -21,6 +21,10 @@
 		B5: { shortSideMm: 176.0, longSideMm: 250.0, tag: 'B5' },
 		B6: { shortSideMm: 125.0, longSideMm: 176.0, tag: 'B6' },
 		LETTER: { shortSideMm: 215.9, longSideMm: 279.4, tag: 'LETTER' },
+		// Common photo papers (inches, rounded to mm in the UI labels).
+		PHOTO_4X6: { shortSideMm: 101.6, longSideMm: 152.4, tag: 'P4x6' },
+		PHOTO_5X7: { shortSideMm: 127.0, longSideMm: 177.8, tag: 'P5x7' },
+		PHOTO_8X10: { shortSideMm: 203.2, longSideMm: 254.0, tag: 'P8x10' },
 		CUSTOM: { shortSideMm: 0.0, longSideMm: 0.0, tag: 'CUSTOM' }
 	};
 

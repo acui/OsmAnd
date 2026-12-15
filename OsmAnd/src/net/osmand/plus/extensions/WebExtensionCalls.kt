@@ -1,17 +1,26 @@
 package net.osmand.plus.extensions
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.hardware.GeomagneticField
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import androidx.appcompat.app.AlertDialog
 import net.osmand.PlatformUtil
 import net.osmand.data.LatLon
+import net.osmand.plus.R
+import net.osmand.plus.settings.enums.ThemeUsageContext
 import net.osmand.plus.utils.AndroidUtils
+import net.osmand.plus.utils.ColorUtilities
+import net.osmand.plus.utils.UiUtilities
 import net.osmand.util.MapUtils
 import org.json.JSONArray
 import org.json.JSONObject
@@ -80,8 +89,7 @@ class WebExtensionCalls(
 			}
 			"renderMap" -> if (check(WebExtension.PERM_MAP_RENDER, id)) renderMap(a, id)
 			"saveFile" -> if (check(WebExtension.PERM_FILES, id)) {
-				val file = saveFile(a)
-				host.resolve(id, JSONObject().put("path", file.absolutePath).put("size", file.length()), null)
+				saveFile(a, id)
 			}
 			"share" -> if (check(WebExtension.PERM_FILES, id)) share(a, id)
 			"print" -> if (check(WebExtension.PERM_PRINT, id)) {
@@ -93,6 +101,7 @@ class WebExtensionCalls(
 					0f, System.currentTimeMillis())
 				host.resolve(id, field.declination.toDouble(), null)
 			}
+			"getTheme" -> host.resolve(id, theme(), null)
 			"storageGet" -> host.resolve(id, prefs.getString(a.getString("key"), null), null)
 			"storageSet" -> {
 				val value = if (a.isNull("value")) null else a.getString("value")
@@ -258,29 +267,189 @@ class WebExtensionCalls(
 	private fun cornerLatLon(point: LatLon): JSONObject =
 		JSONObject().put("lat", point.latitude).put("lon", point.longitude)
 
+	/**
+	 * The app's UI palette, so an extension can style itself exactly like
+	 * OsmAnd (light/dark theme + the user's accent colour). Values mirror
+	 * what OsmAnd settings screens use.
+	 */
+	private fun theme(): JSONObject {
+		val nightMode = app.daynightHelper.isNightMode(app.settings.applicationMode, ThemeUsageContext.APP)
+		return JSONObject()
+			.put("night", nightMode)
+			.put("accent", colorString(ColorUtilities.getActiveColor(app, nightMode)))
+			.put("accentSecondary", colorString(ColorUtilities.getSecondaryActiveColor(app, nightMode)))
+			.put("text", colorString(ColorUtilities.getPrimaryTextColor(app, nightMode)))
+			.put("textSecondary", colorString(ColorUtilities.getSecondaryTextColor(app, nightMode)))
+			.put("background", colorString(ColorUtilities.getActivityBgColor(app, nightMode)))
+			.put("surface", colorString(ColorUtilities.getCardAndListBackgroundColor(app, nightMode)))
+			.put("divider", colorString(ColorUtilities.getDividerColor(app, nightMode)))
+	}
+
+	/** Android ARGB -> CSS hex: opaque as #RRGGBB, translucent as #RRGGBBAA. */
+	private fun colorString(color: Int): String {
+		val alpha = (color ushr 24) and 0xFF
+		val rgb = "%06X".format(color and 0xFFFFFF)
+		return if (alpha == 0xFF) "#$rgb" else "#$rgb${"%02X".format(alpha)}"
+	}
+
 	private fun share(a: JSONObject, id: String) {
-		val file = File(a.getString("path"))
-		if (!file.canonicalPath.startsWith(exportDir.canonicalPath + File.separator)) {
-			host.resolve(id, null, "only files saved by this extension can be shared")
-			return
+		val mime = a.optString("mime", "application/octet-stream")
+		val uri: Uri
+		val name: String
+		val savedUri = a.optString("uri", "")
+		if (savedUri.isNotEmpty()) {
+			uri = Uri.parse(savedUri)
+			name = uri.lastPathSegment ?: "shared"
+		} else {
+			val file = File(a.getString("path"))
+			if (!file.canonicalPath.startsWith(exportDir.canonicalPath + File.separator)) {
+				host.resolve(id, null, "only files saved by this extension can be shared")
+				return
+			}
+			uri = AndroidUtils.getUriForFile(app, file)
+			name = file.name
 		}
 		val intent = Intent(Intent.ACTION_SEND)
-			.setType(a.optString("mime", "application/octet-stream"))
-			.putExtra(Intent.EXTRA_STREAM, AndroidUtils.getUriForFile(app, file))
+			.setType(mime)
+			.putExtra(Intent.EXTRA_STREAM, uri)
 			.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-		host.requireActivity().startActivity(Intent.createChooser(intent, file.name))
+		host.requireActivity().startActivity(Intent.createChooser(intent, name))
 		host.resolve(id, true, null)
 	}
 
-	/** `{name, text}`, `{name, base64}` or `{name, dataUrl}`, written to `<app>/exports/<extension id>/`. */
-	private fun saveFile(a: JSONObject): File {
+	/**
+	 * `{name, text}`, `{name, base64}` or `{name, dataUrl}` — saved into
+	 * the public `DCIM/OsmAnd` folder through MediaStore (scoped storage);
+	 * falls back to the app's exports dir when MediaStore is unavailable.
+	 * Resolves `{path,size}` for a real file or `{uri,size}` for a
+	 * MediaStore entry. An existing file with the same name is offered
+	 * replace/rename/cancel; cancelling resolves `{cancelled:true}`.
+	 */
+	private fun saveFile(a: JSONObject, id: String) {
 		val name = a.getString("name").replace(Regex("[^A-Za-z0-9._ -]"), "_")
 		val data = when {
 			a.has("text") -> a.getString("text").toByteArray(Charsets.UTF_8)
 			a.has("base64") -> Base64.decode(a.getString("base64"), Base64.DEFAULT)
 			else -> a.getString("dataUrl").substringAfter(',').let { Base64.decode(it, Base64.DEFAULT) }
 		}
-		return File(exportDir, name).also { it.writeBytes(data) }
+		if (!destinationFileExists(name)) {
+			doSaveFile(name, data, id)
+			return
+		}
+		// Overwriting a previous export must never happen silently.
+		val activity = host.requireActivity()
+		val nightMode = app.daynightHelper.isNightMode(app.settings.applicationMode, ThemeUsageContext.APP)
+		val builder = AlertDialog.Builder(UiUtilities.getThemedContext(activity, nightMode))
+			.setMessage(app.getString(R.string.file_already_exists_description, name))
+			.setPositiveButton(R.string.shared_string_replace) { _, _ ->
+				deleteExistingFile(name)
+				doSaveFile(name, data, id)
+			}
+			.setNeutralButton(R.string.shared_string_rename) { _, _ ->
+				doSaveFile(uniqueFileName(name), data, id)
+			}
+			.setNegativeButton(R.string.shared_string_cancel) { _, _ ->
+				host.resolve(id, JSONObject().put("cancelled", true), null)
+			}
+			.setOnCancelListener {
+				host.resolve(id, JSONObject().put("cancelled", true), null)
+			}
+		builder.show()
+	}
+
+	/** Writes `data` as `name` and resolves the call with the saved location. */
+	private fun doSaveFile(name: String, data: ByteArray, id: String) {
+		val result = JSONObject().put("size", data.size)
+		if (Build.VERSION.SDK_INT >= 29) {
+			try {
+				val mime = mimeType(name)
+				// MediaStore.Files only allows Download/Documents for generic
+				// files; image/* entries may live in DCIM/OsmAnd via Images.
+				val image = mime.startsWith("image/")
+				val values = ContentValues().apply {
+					put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+					put(MediaStore.MediaColumns.MIME_TYPE, mime)
+					put(MediaStore.MediaColumns.RELATIVE_PATH, mediaStoreDir(image))
+					put(MediaStore.MediaColumns.IS_PENDING, 1)
+				}
+				val uri = app.contentResolver.insert(mediaCollection(image), values)
+				if (uri != null) {
+					app.contentResolver.openOutputStream(uri)?.use { it.write(data) }
+					values.clear()
+					values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+					app.contentResolver.update(uri, values, null, null)
+					host.resolve(id, result.put("uri", uri.toString()), null)
+					return
+				}
+			} catch (e: Exception) {
+				LOG.warn("MediaStore save failed, falling back to the app dir", e)
+			}
+		}
+		val file = File(exportDir, name).also { it.writeBytes(data) }
+		host.resolve(id, result.put("path", file.absolutePath), null)
+	}
+
+	/** Whether `name` already exists at the save destination. */
+	private fun destinationFileExists(name: String): Boolean {
+		val image = mimeType(name).startsWith("image/")
+		if (Build.VERSION.SDK_INT >= 29) {
+			try {
+				app.contentResolver.query(
+					mediaCollection(image),
+					arrayOf(MediaStore.MediaColumns._ID),
+					"_display_name=? AND relative_path LIKE ?",
+					arrayOf(name, mediaStoreDir(image) + "%"), null
+				)?.use { cursor ->
+					if (cursor.moveToFirst()) return true
+				}
+			} catch (e: Exception) {
+				LOG.warn("MediaStore lookup failed, falling back to the app dir", e)
+			}
+		}
+		return File(exportDir, name).exists()
+	}
+
+	/** Removes a previous MediaStore entry so the replacement keeps its name. */
+	private fun deleteExistingFile(name: String) {
+		val image = mimeType(name).startsWith("image/")
+		if (Build.VERSION.SDK_INT >= 29) {
+			try {
+				app.contentResolver.delete(mediaCollection(image),
+					"_display_name=? AND relative_path LIKE ?",
+					arrayOf(name, mediaStoreDir(image) + "%"))
+			} catch (e: Exception) {
+				// best effort: the save below still works
+			}
+		}
+	}
+
+	/** `sheet (3).svg`-style first free name for the rename option. */
+	private fun uniqueFileName(name: String): String {
+		val dot = name.lastIndexOf('.')
+		val base = if (dot > 0) name.substring(0, dot) else name
+		val ext = if (dot > 0) name.substring(dot) else ""
+		var n = 1
+		while (destinationFileExists("$base ($n)$ext")) {
+			n++
+		}
+		return "$base ($n)$ext"
+	}
+
+	private fun mediaStoreDir(image: Boolean): String =
+		if (image) "DCIM/OsmAnd" else "Download/OsmAnd"
+
+	private fun mediaCollection(image: Boolean): Uri =
+		if (image)
+			MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+		else
+			MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+	private fun mimeType(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+		"svg" -> "image/svg+xml"
+		"png" -> "image/png"
+		"jpg", "jpeg" -> "image/jpeg"
+		"json" -> "application/json"
+		else -> "application/octet-stream"
 	}
 
 	companion object {
@@ -320,6 +489,7 @@ class WebExtensionCalls(
 			    share: (a) => call('share', a),
 			    print: (a) => call('print', a),
 			    declination: (a) => call('declination', a),
+			    getTheme: () => call('getTheme'),
 			    toast: (text) => call('toast', { text }),
 			    setPanel: (a) => call('setPanel', a),
 			    close: () => call('close'),

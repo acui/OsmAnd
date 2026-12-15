@@ -27,6 +27,7 @@ import net.osmand.plus.base.MapViewTrackingUtilities;
 import net.osmand.plus.utils.NativeUtilities;
 import net.osmand.util.MapUtils;
 import net.osmand.plus.views.OsmandMapTileView;
+import net.osmand.plus.views.Zoom;;
 import net.osmand.plus.views.layers.FavouritesLayer;
 import net.osmand.plus.views.layers.GPXLayer;
 import net.osmand.plus.views.layers.MapMarkersLayer;
@@ -120,6 +121,12 @@ public class TerrainOffscreenRenderer implements MapRendererViewListener {
 	private MapRendererContext printContext;
 	private AtlasMapRendererView offscreenView;
 	private OsmandMapTileView tileView;
+	/** The map state to restore after the render: gestures and the renderer
+	 * hand-over can leave the live tile box somewhere else mid-print. */
+	private double savedLatitude;
+	private double savedLongitude;
+	private int savedBaseZoom;
+	private float savedZoomFloatPart;
 	/** Location layer, captured during the print to detach it from the sensors. */
 	private PointLocationLayer locationLayer;
 	private boolean locationDetached;
@@ -406,6 +413,13 @@ public class TerrainOffscreenRenderer implements MapRendererViewListener {
 		System.gc();
 		tileView = app.getOsmandMap().getMapView();
 		mainRendererView = tileView.getMapRenderer();
+		// Remember the map state to put it back after the render: gestures
+		// and the renderer hand-over can move the live tile box mid-print.
+		savedLatitude = tileView.getLatitude();
+		savedLongitude = tileView.getLongitude();
+		Zoom startZoom = tileView.getCurrentZoom();
+		savedBaseZoom = startZoom.getBaseZoom();
+		savedZoomFloatPart = startZoom.getZoomFloatPart();
 		savedContext = NativeCoreContext.getMapRendererContext();
 		savedDensity = savedContext != null ? savedContext.getDensity() : 1.0f;
 		Log.i(TAG, "render start: rasterPx=" + rasterWidthPx() + "x" + rasterHeightPx()
@@ -1517,6 +1531,12 @@ public class TerrainOffscreenRenderer implements MapRendererViewListener {
 	private void reattachMainMap() {
 		if (tileView != null && mainRendererView != null) {
 			tileView.setMapRenderer(mainRendererView, false);
+			// The reattach resets the zoom float part, and gestures or the
+			// offscreen renderer's camera can leave the tile box somewhere
+			// else mid-render — put the map back exactly where the print
+			// started, after the renderer is back in place.
+			tileView.setZoomWithFloatPart(savedBaseZoom, savedZoomFloatPart);
+			tileView.setLatLon(savedLatitude, savedLongitude);
 			tileView = null;
 		}
 	}

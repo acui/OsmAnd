@@ -184,20 +184,16 @@ class WebExtensionFragment : Fragment() {
 	fun getMapState(): JSONObject {
 		val state = JSONObject()
 		val tb = mapView?.rotatedTileBox ?: return state
-		val pw = panel?.width ?: 0
-		val ph = panel?.height ?: 0
-		// The map's visible rectangle excludes the panel side it is docked to.
-		val visibleWidth = if (sidePanel) tb.pixWidth - pw else tb.pixWidth
-		val visibleHeight = if (sidePanel) tb.pixHeight else tb.pixHeight - ph
-		val visibleCx = if (sidePanel) tb.pixWidth - visibleWidth / 2f else tb.pixWidth / 2f
-		val visibleCy = visibleHeight / 2f
+		// lat/lon are the map centre — the zoom anchor the preview frame is
+		// anchored to (panel insets must not shift the frame).
+		val visibleHeight = tb.pixHeight - (panel?.height ?: 0)
 		val bounds = tb.latLonBounds
 		val center = JSONObject()
-			.put("lat", tb.getLatFromPixel(visibleCx, visibleCy))
-			.put("lon", tb.getLonFromPixel(visibleCx, visibleCy))
+			.put("lat", tb.getLatFromPixel(tb.pixWidth / 2f, visibleHeight / 2f))
+			.put("lon", tb.getLonFromPixel(tb.pixWidth / 2f, visibleHeight / 2f))
 		return state
-			.put("lat", center.getDouble("lat"))
-			.put("lon", center.getDouble("lon"))
+			.put("lat", tb.latitude)
+			.put("lon", tb.longitude)
 			.put("zoom", tb.zoom + tb.zoomFloatPart)
 			.put("rotate", tb.rotate.toDouble())
 			.put("width", tb.pixWidth)
@@ -243,11 +239,6 @@ class WebExtensionFragment : Fragment() {
 			lp.height = (root.height * panelFraction).toInt()
 		}
 		panel.layoutParams = lp
-		// Centre the extension's preview content in the map area that is not
-		// covered by the panel (half the panel size, on the docked side).
-		overlayLayer?.setPreviewCenterOffset(
-			if (sidePanel) lp.width / 2f else 0f,
-			if (sidePanel) 0f else lp.height / 2f)
 	}
 
 	fun print(title: String) {

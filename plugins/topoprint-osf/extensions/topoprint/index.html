@@ -22,73 +22,64 @@
 				<p id="panel-summary" class="panel-summary hidden">—</p>
 			</header>
 
+			<!-- Collapsed preview quick actions: portrait collapses into two
+			     rows — [title input | summary] over [track switch | Generate].
+			     The single instances are MOVED here from the settings flow
+			     while collapsed (listeners survive the move). -->
+			<div id="quick-bar" class="quick-bar hidden">
+				<div class="quick-row" id="quick-row1"></div>
+				<div class="quick-row" id="quick-row2"></div>
+			</div>
+
 			<div id="bridge-warning" class="bridge-warning hidden">
 				No OsmAnd bridge detected — settings preview only.
 			</div>
 
-			<div class="card">
-				<div class="card-label">Paper</div>
-				<div class="segmented" id="seg-paper">
-					<button data-value="A5">A5</button>
-					<button data-value="A4" class="active">A4</button>
-					<button data-value="A3">A3</button>
-					<button data-value="CUSTOM">Custom</button>
+			<!-- Settings as an OsmAnd-style icon grid: paired cells, no labels. -->
+			<div class="card settings-grid">
+				<button class="cell" id="cell-paper" title="Paper">
+					<svg class="cell-icon" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6"/></svg>
+					<span class="cell-value" id="val-paper">A4</span>
+				</button>
+				<button class="cell" id="cell-orientation" title="Orientation">
+					<svg class="cell-icon" viewBox="0 0 24 24"><path d="M6 9h11l-3-3M18 15H7l3 3"/></svg>
+					<span class="cell-value" id="val-orientation">Portrait</span>
+				</button>
+				<button class="cell" id="cell-scale" title="Scale">
+					<svg class="cell-icon" viewBox="0 0 24 24"><path d="M3 17L10 7l4 5 3-4 4 9"/><circle cx="17" cy="6" r="2"/></svg>
+					<span class="cell-value" id="val-scale">1:25,000</span>
+				</button>
+				<button class="cell" id="cell-dpi" title="Basemap resolution">
+					<svg class="cell-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9.5" cy="9.5" r="1.6"/><path d="M4 17l5-5 4 4 3-3 4 4"/></svg>
+					<span class="cell-value" id="val-dpi">300 dpi</span>
+				</button>
+				<button class="cell" id="cell-projection" title="Projection">
+					<svg class="cell-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 2.5 3 13.5 0 16M12 4c-3 2.5-3 13.5 0 16"/></svg>
+					<span class="cell-value" id="val-projection">Spherical</span>
+				</button>
+				<button class="cell" id="cell-symbols" title="Symbols size">
+					<svg class="cell-icon" viewBox="0 0 24 24"><path d="M3 18L8 5l5 13M5.5 14h5"/><path d="M14 18l2.5-7 2.5 7M15 16h3"/></svg>
+					<span class="cell-value" id="val-symbols">1×</span>
+				</button>
+				<div class="cell cell-input span-2" id="label-cell" title="Title">
+					<span class="cell-label-text">Title</span>
+					<input id="in-label" class="cell-input-field" type="text" value="map" maxlength="40">
 				</div>
-				<div id="custom-paper" class="custom-paper hidden">
-					<label>W <input id="custom-w" type="number" inputmode="decimal" min="50" max="3000" value="400"> mm</label>
-					<label>H <input id="custom-h" type="number" inputmode="decimal" min="50" max="3000" value="600"> mm</label>
-				</div>
-			</div>
-
-			<div class="card">
-				<div class="card-label">Orientation</div>
-				<div class="segmented" id="seg-orientation">
-					<button data-value="PORTRAIT" class="active">Portrait</button>
-					<button data-value="LANDSCAPE">Landscape</button>
-				</div>
-			</div>
-
-			<div class="card">
-				<div class="card-label">Scale</div>
-				<select id="sel-scale" class="select"></select>
-			</div>
-
-			<div class="card">
-				<div class="card-label">Basemap resolution</div>
-				<div class="segmented" id="seg-dpi">
-					<button data-value="150">150</button>
-					<button data-value="300" class="active">300</button>
-					<button data-value="600">600</button>
-				</div>
-			</div>
-
-			<div class="card">
-				<div class="card-label">Projection</div>
-				<div class="segmented" id="seg-projection">
-					<button data-value="spherical" class="active">Spherical</button>
-					<button data-value="mercator">Mercator</button>
+				<div class="cell span-2" id="track-row" title="Use the map position as the title">
+					<span class="cell-label-text">Use map position</span>
+					<label class="switch"><input type="checkbox" id="cb-track"><span class="slider"></span></label>
 				</div>
 			</div>
 
-			<div class="card">
-				<div class="card-label">Terrain</div>
-				<div class="segmented" id="seg-terrain">
-					<button data-value="app" class="active">Follow app</button>
-					<button data-value="custom">Custom</button>
-					<button data-value="off">Off</button>
-				</div>
-				<div id="terrain-custom" class="terrain-custom hidden">
-					<label>Exaggeration <input id="terrain-exag" type="number" inputmode="decimal" min="0.1" max="5" step="0.1" placeholder="app"></label>
-					<label>Shadows <input id="terrain-shadows" type="number" inputmode="numeric" min="0" max="100" placeholder="app"></label>
+			<div id="custom-paper" class="card hidden">
+				<div class="card-label">Custom sheet size (mm)</div>
+				<div class="custom-paper-row">
+					<label>W <input id="custom-w" type="number" inputmode="decimal" min="50" max="3000" value="400"></label>
+					<label>H <input id="custom-h" type="number" inputmode="decimal" min="50" max="3000" value="600"></label>
 				</div>
 			</div>
 
-			<div class="card">
-				<div class="card-label">Sheet label</div>
-				<input id="in-label" class="text-input" type="text" value="map" maxlength="40">
-			</div>
-
-			<button id="btn-generate" class="primary-button">Generate sheet</button>
+			<span id="generate-home"><button id="btn-generate" class="primary-button">Generate sheet</button></span>
 
 			<div id="progress" class="progress-row hidden">
 				<div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
@@ -117,6 +108,14 @@
 
 		<!-- print-only exact-size sheet -->
 		<div id="print-sheet" class="print-sheet"></div>
+
+		<!-- option picker: an OsmAnd-style selection list over the panel -->
+		<div id="option-dialog" class="dialog-backdrop hidden">
+			<div class="dialog-card">
+				<div class="dialog-title" id="dialog-title">Select</div>
+				<div class="dialog-options" id="dialog-options"></div>
+			</div>
+		</div>
 	</div>
 
 	<script src="/__osmand/api.js"></script>

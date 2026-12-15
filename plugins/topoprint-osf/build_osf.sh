@@ -9,5 +9,5 @@ if ! command -v zip >/dev/null; then
 	exit 1
 fi
 rm -f topoprint.osf
-zip -qrDX topoprint.osf items.json extensions
+zip -qrDX topoprint.osf items.json extensions plugins
 ls -lh topoprint.osf
