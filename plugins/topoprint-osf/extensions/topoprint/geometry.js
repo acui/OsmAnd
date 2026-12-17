@@ -89,7 +89,7 @@
 
 	/**
 	 * Full print geometry, mirroring TopoMap.__init__ in the desktop
-	 * pipeline: bbox (map frame x 1.1 overscan), grid (bbox extended to
+	 * pipeline: bbox (map frame x 1.02 overscan), grid (bbox extended to
 	 * whole km lines) and the numeric convergence.
 	 */
 	function computeGeometry(paperName, orientation, scaleDenominator,
@@ -114,26 +114,18 @@
 			declinationDeg: declinationDeg,
 			zoneBand: Utm.latitudeBand(latitude),
 			zoneLabel: String(centerUtm.zoneNumber) + Utm.latitudeBand(latitude),
-			kMm: 1000.0 / scaleDenominator,
-			rotatedCoverageWidthMeters: rotatedCoverage(bbox, convergenceDeg, 'width'),
-			rotatedCoverageHeightMeters: rotatedCoverage(bbox, convergenceDeg, 'height')
-		};
-	}
-
-	function rotatedCoverage(bbox, convergenceDeg, axis) {
-		var gamma = Math.abs(convergenceDeg * Math.PI / 180.0);
-		var w = bbox.right - bbox.left;
-		var h = bbox.top - bbox.bottom;
-		return axis === 'width'
-			? w * Math.cos(gamma) + h * Math.sin(gamma)
-			: h * Math.cos(gamma) + w * Math.sin(gamma);
-	}
+			kMm: 1000.0 / scaleDenominator
+			};
+			}
 
 	/**
 	 * Raster pixel size for the offscreen basemap: the style stays laid out
 	 * for a fixed 300 dpi reference view (physical sizes of roads/labels
 	 * stable), a higher target dpi is pure supersampling. Capped at 600 dpi
 	 * because full-resolution offscreen bitmaps exceed device memory.
+	 * The raster is placed axis-aligned (scale + translate only — the UTM
+	 * grid tilts, not the basemap), so the coverage is the plain bbox: no
+	 * convergence-rotation inflation.
 	 */
 	function renderPixelSize(geometry, dpi) {
 		var renderDpi = Math.min(dpi, 600);
@@ -141,8 +133,8 @@
 		return {
 			renderDpi: renderDpi,
 			groundMetersPerPixel: groundMetersPerPixel,
-			widthPx: Math.ceil(geometry.rotatedCoverageWidthMeters / groundMetersPerPixel),
-			heightPx: Math.ceil(geometry.rotatedCoverageHeightMeters / groundMetersPerPixel)
+			widthPx: Math.ceil((geometry.bbox.right - geometry.bbox.left) / groundMetersPerPixel),
+			heightPx: Math.ceil((geometry.bbox.top - geometry.bbox.bottom) / groundMetersPerPixel)
 		};
 	}
 

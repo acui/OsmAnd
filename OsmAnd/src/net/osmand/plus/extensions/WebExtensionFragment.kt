@@ -269,8 +269,14 @@ class WebExtensionFragment : Fragment() {
 		js("window.osmand && osmand._emit(${JSONObject.quote(event)},$data)")
 	}
 
+	/** WebView evaluation must run on the main thread; bridges may resolve
+	 *  from a worker (e.g. rasterising). */
 	private fun js(script: String) {
-		webView?.evaluateJavascript(script, null)
+		if (Looper.myLooper() == Looper.getMainLooper()) {
+			webView?.evaluateJavascript(script, null)
+		} else {
+			handler.post { webView?.evaluateJavascript(script, null) }
+		}
 	}
 
 	private fun requireExtension(): WebExtension = extension ?: error("extension is not loaded")
@@ -321,7 +327,6 @@ class WebExtensionFragment : Fragment() {
 		private const val HEARTBEAT_MS = 320L
 		private const val MIN_PANEL_HEIGHT = 0.05f
 		private const val OVERLAY_Z_ORDER = 9.5f
-
 		fun showInstance(mapActivity: MapActivity, extension: WebExtension, page: String?) {
 			val fm = mapActivity.supportFragmentManager
 			fm.findFragmentByTag(TAG)?.let { fm.beginTransaction().remove(it).commitNowAllowingStateLoss() }

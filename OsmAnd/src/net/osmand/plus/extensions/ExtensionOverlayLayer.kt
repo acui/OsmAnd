@@ -213,10 +213,11 @@ class ExtensionOverlayLayer(context: Context) : OsmandMapLayer(context) {
 			// The vertices are offsets from the centre they were generated
 			// for; the offset set is re-based onto the live map centre — the
 			// zoom anchor — so zooming keeps the frame fixed on its ground.
-			val centreX = tileBox.pixWidth / 2f
-			val centreY = tileBox.pixHeight / 2f
-			val shiftLat = tileBox.getLatFromPixel(centreX, centreY)
-			val shiftLon = tileBox.getLonFromPixel(centreX, centreY)
+			// Use the tile box's own centre (what getMapState reports to the
+			// extension), not the pixel-derived geometric centre: the two
+			// differ, and using the pixel one shifts the frame off the anchor.
+			val shiftLat = tileBox.latitude
+			val shiftLon = tileBox.longitude
 			projectedXs.clear()
 			projectedYs.clear()
 			var prevLat = s.lats[0] + shiftLat

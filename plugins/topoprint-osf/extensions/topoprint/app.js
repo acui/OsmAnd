@@ -327,6 +327,8 @@
 		$('screen-settings').classList.toggle('hidden', name !== 'settings');
 		$('screen-result').classList.toggle('hidden', name !== 'result');
 		window.scrollTo(0, 0);
+		// The result content is taller than the settings grid — re-fit.
+		if (name === 'result') scheduleFit();
 	}
 
 	function showError(message) {
@@ -399,16 +401,10 @@
 				var geom = currentGeometry();
 				geom.declinationDeg = declination;
 				geom.convergenceDeg = Utm.gridConvergenceFromBBox(geom.bbox);
-				geom.rotatedCoverageWidthMeters =
-					(geom.bbox.right - geom.bbox.left) * Math.cos(Math.abs(geom.convergenceDeg) * Math.PI / 180)
-					+ (geom.bbox.top - geom.bbox.bottom) * Math.sin(Math.abs(geom.convergenceDeg) * Math.PI / 180);
-				geom.rotatedCoverageHeightMeters =
-					(geom.bbox.top - geom.bbox.bottom) * Math.cos(Math.abs(geom.convergenceDeg) * Math.PI / 180)
-					+ (geom.bbox.right - geom.bbox.left) * Math.sin(Math.abs(geom.convergenceDeg) * Math.PI / 180);
 				setProgress('Rendering the basemap (terrain + labels)…', 0.15);
 				var size = G.renderPixelSize(geom, settings.dpi);
 				var box = G.latLonBox(mapCenter.lat, mapCenter.lon,
-					geom.rotatedCoverageWidthMeters, geom.rotatedCoverageHeightMeters);
+					geom.bbox.right - geom.bbox.left, geom.bbox.top - geom.bbox.bottom);
 				// The raster covers the overscanned box; the printed map frame
 				// (no overscan) is what the render's capture gate must cover.
 				var request = {
@@ -465,10 +461,15 @@
 			northingBottomRight: quad.bottomRight.northing
 		};
 		var svg = Composer.compose(geometry, settings.label, raster, Date.now());
+		// The rasterisation variant carries no embedded basemap: the native
+		// renderer reads the PNG region by region at full resolution.
+		var noMapSvg = Composer.compose(geometry, settings.label, raster, Date.now(), true);
 		var size = G.renderPixelSize(geometry, settings.dpi);
 		var safeLabel = (settings.label || 'map').replace(/[^\w-]+/g, '_');
 		sheet = {
 			svg: svg,
+			noMapSvg: noMapSvg,
+			raster: raster,
 			geometry: geometry,
 			renderUrl: renderResult.url,
 			fileName: safeLabel + '_' + geometry.layout.sizeTag + '_'
@@ -513,39 +514,81 @@
 		});
 	}
 
-	function saveSvg() {
-		if (!sheet || !osmand) return;
-		setProgress('Embedding the basemap…', 0.5);
-		withEmbeddedBasemap().then(function (svgText) {
-			return osmand.saveFile({ name: sheet.fileName + '.svg', text: svgText });
-		}).then(function (saved) {
+	/** Lazily rasterises the composed sheet once per generation: print,
+	 *  browse, save and share all work from the PNG, which Android handles
+	 *  natively (unlike SVG). */
+	function ensurePng() {
+		if (sheet.png) return Promise.resolve(sheet.png);
+		setProgress('Converting the sheet to PNG…', 0.4);
+		// Native tiles the SVG and streams the PNG, so the configured
+		// resolution is honoured even at 600 dpi. The basemap is read
+		// region by region from the original PNG (no downsampling).
+		var dpi = settings.dpi;
+		var layout = sheet.geometry.layout;
+		var width = Math.round(layout.paperWidthMm / 25.4 * dpi);
+		var height = Math.round(layout.paperHeightMm / 25.4 * dpi);
+		var place = Composer.placement(sheet.geometry, sheet.raster);
+		sheet.png = osmand.rasterize({
+			name: sheet.fileName + '.png',
+			svg: sheet.noMapSvg,
+			width: width,
+			height: height,
+			paperWidthMm: layout.paperWidthMm,
+			// Placement in paper millimetres: frame offset + raster box.
+			basemap: {
+				path: sheet.raster.href || '',
+				x: layout.leftMarginMm + place.x,
+				y: layout.topMarginMm + place.y,
+				w: place.widthMm,
+				h: place.heightMm
+			},
+			frame: {
+				x: layout.leftMarginMm,
+				y: layout.topMarginMm,
+				w: layout.mapWidthMm,
+				h: layout.mapHeightMm
+			}
+		}).then(function (result) {
 			setProgress('');
+			sheet.png = result;
+			return result;
+		}).catch(function (error) {
+			setProgress('');
+			sheet.png = null;
+			throw error;
+		});
+		return sheet.png;
+	}
+
+	function saveSheet() {
+		if (!sheet || !osmand) return;
+		ensurePng().then(function (png) {
+			return osmand.saveFile({ name: sheet.fileName + '.png', fromPath: png.path });
+		}).then(function (saved) {
 			if (saved.cancelled) return;
 			if (osmand.toast) osmand.toast('Saved ' + (saved.path || saved.uri));
 		}).catch(function (error) {
-			setProgress('');
 			if (osmand.toast) osmand.toast('Save failed: ' + error.message);
-		});
-	}
-
-	function shareSheet() {
-		if (!sheet || !osmand) return;
-		setProgress('Preparing…', 0.5);
-		withEmbeddedBasemap().then(function (svgText) {
-			return osmand.saveFile({ name: sheet.fileName + '.svg', text: svgText });
-		}).then(function (saved) {
-			setProgress('');
-			if (saved.cancelled) return null;
-			return osmand.share({ path: saved.path, uri: saved.uri, mime: 'image/svg+xml' });
-		}).catch(function (error) {
-			setProgress('');
-			if (osmand.toast) osmand.toast('Share failed: ' + error.message);
 		});
 	}
 
 	function printSheet() {
 		if (!sheet || !osmand) return;
-		osmand.print({ title: 'TopoPrint ' + sheet.fileName }).catch(function () {});
+		ensurePng().then(function (png) {
+			return osmand.printImage({ path: png.path, jobName: 'TopoPrint ' + sheet.fileName });
+		}).catch(function (error) {
+			if (osmand.toast) osmand.toast('Print failed: ' + error.message);
+		});
+	}
+
+	function shareSheet() {
+		if (!sheet || !osmand) return;
+		ensurePng().then(function (png) {
+			return osmand.share({ path: png.path, mime: 'image/png' });
+		}).catch(function (error) {
+			console.log('tp: share error ' + (error && error.message ? error.message : error));
+			if (osmand.toast) osmand.toast('Share failed: ' + error.message);
+		});
 	}
 
 	// ----------------------------------------------------------------- init
@@ -617,7 +660,7 @@
 		$('btn-generate').addEventListener('click', generate);
 		$('btn-back').addEventListener('click', function () { showScreen('settings'); });
 		$('btn-print').addEventListener('click', printSheet);
-		$('btn-save').addEventListener('click', saveSvg);
+		$('btn-save').addEventListener('click', saveSheet);
 		$('btn-share').addEventListener('click', shareSheet);
 	}
 

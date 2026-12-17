@@ -184,8 +184,11 @@
 	 * integer semantics as the Kotlin/Python pipeline).
 	 */
 	function mapFrameBoundingBox(coordinate, mapWidthMm, mapHeightMm, scaleDenominator) {
-		var widthMeters = mapWidthMm * 1.1 * scaleDenominator / 1000.0;
-		var heightMeters = mapHeightMm * 1.1 * scaleDenominator / 1000.0;
+		// Overscan only has to absorb the calibration drift (a few pixels of
+		// zoom-rounding), not 10%: at A3/600dpi every extra percent of raster
+		// area costs megabytes of read-back buffer. 2% is ample.
+		var widthMeters = mapWidthMm * 1.02 * scaleDenominator / 1000.0;
+		var heightMeters = mapHeightMm * 1.02 * scaleDenominator / 1000.0;
 		var left = coordinate.easting - Math.trunc(widthMeters / 2.0);
 		var bottom = coordinate.northing - Math.trunc(heightMeters / 2.0);
 		return {

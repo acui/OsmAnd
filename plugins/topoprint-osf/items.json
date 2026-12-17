@@ -14,11 +14,13 @@
 		{
 			"type": "FILE",
 			"pluginId": "topoprint",
+			"subtype": "other",
 			"file": "extensions/topoprint"
 		},
 		{
 			"type": "FILE",
 			"pluginId": "topoprint",
+			"subtype": "other",
 			"file": "plugins/topoprint"
 		},
 		{

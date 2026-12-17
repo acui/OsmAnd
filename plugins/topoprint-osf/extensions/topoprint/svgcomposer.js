@@ -316,7 +316,7 @@
 
 	// ------------------------------------------------------------------ main
 
-	function compose(geometry, label, raster, createdTimeMillis) {
+	function compose(geometry, label, raster, createdTimeMillis, omitBasemap) {
 		var layout = geometry.layout;
 		var params = geometry;
 		var out = [];
@@ -340,14 +340,14 @@
 		out.push('  </g>\n');
 
 		var zone2 = secondaryZone(geometry, raster);
-		appendFrame(out, geometry, raster, zone2);
+		appendFrame(out, geometry, raster, zone2, omitBasemap);
 		appendScaleBar(out, geometry, zone2);
 		appendCompass(out, geometry, raster, zone2);
 		out.push('</svg>\n');
 		return out.join('');
 	}
 
-	function appendFrame(out, geometry, raster, zone2) {
+	function appendFrame(out, geometry, raster, zone2, omitBasemap) {
 		var layout = geometry.layout;
 		var labelSize = layout.leftMarginMm / 5;
 		var prefixSize = labelSize * 0.8;
@@ -365,11 +365,15 @@
 		// Basemap image: axis-aligned and centred (the raster is rendered
 		// Mercator-north-up, the paper true-north-up; the calibration makes
 		// the raster centre coincide with the requested map centre).
-		var place = placement(geometry, raster);
-		var href = escapeXml(raster.href);
-		out.push('      <image xlink:href="' + href + '" href="' + href + '" ');
-		out.push('x="' + fmt(place.x) + '" y="' + fmt(place.y) + '" width="' + fmt(place.widthMm)
-			+ '" height="' + fmt(place.heightMm) + '" preserveAspectRatio="none"/>\n');
+		// Omitted in the rasterisation variant: the native renderer reads
+		// the basemap region by region at full resolution instead.
+		if (!omitBasemap) {
+			var place = placement(geometry, raster);
+			var href = escapeXml(raster.href);
+			out.push('      <image xlink:href="' + href + '" href="' + href + '" ');
+			out.push('x="' + fmt(place.x) + '" y="' + fmt(place.y) + '" width="' + fmt(place.widthMm)
+				+ '" height="' + fmt(place.heightMm) + '" preserveAspectRatio="none"/>\n');
+		}
 
 		var lines = computeGridLines(geometry, raster);
 		out.push('      <g id="grid">\n');

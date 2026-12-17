@@ -420,7 +420,16 @@ input[type="number"] {
 	padding: 10px;
 	overflow: hidden;
 }
-.sheet-preview svg { width: 100%; height: auto; display: block; }
+.sheet-preview svg {
+	display: block;
+	margin: 0 auto;
+	width: auto;
+	height: auto;
+	max-width: 100%;
+	/* Tall portrait sheets must not push the action buttons out of the
+	   panel — cap the preview by the viewport height instead. */
+	max-height: 40vh;
+}
 
 /* print: only the sheet, at true paper size */
 .print-sheet { display: none; }
