@@ -8,8 +8,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -55,7 +57,11 @@ class WebExtensionFragment : Fragment() {
 	private var sidePanel = false
 	private var lastMapSignature: String? = null
 	private var lastEmitElapsed = 0L
+	private var mapTapDetector: GestureDetector? = null
 	private val handler = Handler(Looper.getMainLooper())
+	private val mapTouchListener = OsmandMapTileView.TouchListener { event ->
+		mapTapDetector?.onTouchEvent(event)
+	}
 
 	var overlayLayer: ExtensionOverlayLayer? = null
 		private set
@@ -108,8 +114,17 @@ class WebExtensionFragment : Fragment() {
 			return null
 		}
 		val context = requireContext()
-		// The root is not clickable: touches outside the panel fall through to the map below.
+		// The root is not clickable: touches outside the panel fall through to
+		// the map below, and mapTouchListener dismisses only on a single tap.
 		val root = FrameLayout(context)
+		mapTapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+			override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+				dismiss()
+				return true
+			}
+
+			override fun onDoubleTap(e: MotionEvent): Boolean = true
+		})
 		val panel = FrameLayout(context).apply {
 			setBackgroundColor(0xFFFFFFFF.toInt())
 			elevation = AndroidUtils.dpToPx(context, 12f).toFloat()
@@ -162,11 +177,13 @@ class WebExtensionFragment : Fragment() {
 		if (mapView != null && overlayLayer == null) {
 			overlayLayer = ExtensionOverlayLayer(requireContext()).also { mapView.addLayer(it, OVERLAY_Z_ORDER) }
 		}
+		mapView?.addTouchListener(mapTouchListener)
 		handler.post(mapPoll)
 	}
 
 	override fun onPause() {
 		super.onPause()
+		mapView?.removeTouchListener(mapTouchListener)
 		handler.removeCallbacks(mapPoll)
 	}
 
@@ -179,6 +196,8 @@ class WebExtensionFragment : Fragment() {
 			}
 		}
 		overlayLayer = null
+		mapView?.removeTouchListener(mapTouchListener)
+		mapTapDetector = null
 		calls?.close()
 		calls = null
 		webView?.destroy()

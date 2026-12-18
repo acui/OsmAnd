@@ -34,6 +34,7 @@ html, body {
 /* header */
 .panel-header { margin: 4px 0 10px; }
 .panel-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.panel-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .collapse-button {
 	flex: 0 0 auto;
 	padding: 6px 12px;

@@ -608,6 +608,9 @@
 	}
 
 	function initUi() {
+		$('btn-close').addEventListener('click', function () {
+			if (osmand && osmand.close) osmand.close().catch(function () {});
+		});
 		$('btn-collapse').addEventListener('click', function () {
 			setCollapsed(!collapsed);
 		});

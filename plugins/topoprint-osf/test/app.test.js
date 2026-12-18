@@ -72,7 +72,7 @@ function launchApp() {
 	const renders = [];
 	const rasters = [];
 	const views = [];
-	const rendersByMap = [];
+	const closeCalls = [];
 	const mapListeners = {};
 	const osmand = {
 		storage: {
@@ -99,6 +99,7 @@ function launchApp() {
 		viewImage: args => { views.push(args); return Promise.resolve(true); },
 		saveFile: () => Promise.resolve({ cancelled: true }),
 		share: () => Promise.resolve(true),
+		close: () => { closeCalls.push(true); return Promise.resolve(true); },
 		toast: () => {},
 		on: (event, listener) => { mapListeners[event] = listener; }
 	};
@@ -122,7 +123,7 @@ function launchApp() {
 		renders,
 		rasters,
 		views,
-		rendersByMap,
+		closeCalls,
 		fire(id) { elements.get(id).click(); }
 	};
 }
@@ -142,6 +143,16 @@ function renderResult() {
 		ms: 100
 	};
 }
+
+test('settings Back closes the panel through the bridge', async () => {
+	const app = launchApp();
+	await flush();
+	await flush();
+
+	assert.ok(app.elements.has('btn-close'), 'settings exposes clickable Back');
+	app.fire('btn-close');
+	assert.equal(app.closeCalls.length, 1);
+});
 
 test('starting a new generation invalidates pending actions on the old sheet', async () => {
 	const app = launchApp();
