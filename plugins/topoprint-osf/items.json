@@ -1,0 +1,43 @@
+{
+	"items": [
+		{
+			"type": "PLUGIN",
+			"pluginId": "topoprint",
+			"version": 1,
+			"name": {"en": "TopoPrint", "zh-rCN": "TopoPrint 打印地图"},
+			"description": {
+				"en": "Print topographic map sheets with UTM grid, scale bars and terrain shading, and export coloured 3D STL/3MF models with relief and 3D buildings.",
+				"zh-rCN": "打印地形图图幅（UTM 公里网格、比例尺与地形阴影），并导出带地形起伏、3D 建筑和多色着色的可打印 STL/3MF 模型。"
+			},
+			"icon": {"en": "ic_action_printer.png"}
+		},
+		{
+			"type": "FILE",
+			"pluginId": "topoprint",
+			"subtype": "other",
+			"file": "extensions/topoprint"
+		},
+		{
+			"type": "FILE",
+			"pluginId": "topoprint",
+			"subtype": "other",
+			"file": "plugins/topoprint"
+		},
+		{
+			"type": "QUICK_ACTIONS",
+			"pluginId": "topoprint",
+			"buttonState": {
+				"id": "topoprint",
+				"name": "TopoPrint",
+				"enabled": true
+			},
+			"items": [
+				{
+					"name": "TopoPrint",
+					"actionType": "extension.open",
+					"params": "{\"extension\":\"topoprint\"}"
+				}
+			]
+		}
+	]
+}
