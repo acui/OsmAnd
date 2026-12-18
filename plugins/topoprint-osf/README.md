@@ -27,7 +27,7 @@ The request passes `renderDpi` (capped at 600) and the exact printed
 frame in metres: the style is laid out for the 300 dpi reference view,
 so a finer raster is supersampling — the camera keeps the 300 dpi detail
 level — and the render's capture gate only has to cover the frame inside
-the 1.1× overscanned box. Rendering at the raw dpi-derived zoom would
+the 1.02× overscanned box. Rendering at the raw dpi-derived zoom would
 climb one integer zoom level per dpi doubling and pile up the z+1 symbol
 payload (A3@600dpi never settles).
 

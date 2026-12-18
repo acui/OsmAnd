@@ -11,6 +11,7 @@
 	var Utm = window.TopoPrintUtm;
 	var G = window.TopoPrintGeometry;
 	var Composer = window.TopoPrintSvgComposer;
+	var SheetExport = window.TopoPrintSheetExport;
 	var osmand = window.osmand || null; // injected as /__osmand/api.js by the app
 	var $ = function (id) { return document.getElementById(id); };
 
@@ -385,6 +386,9 @@
 		if (!osmand) { showError('No OsmAnd bridge.'); return; }
 		if (!mapCenter) { showError('Map position unavailable.'); return; }
 		if (generating) return;
+		// Supersede the result screen before the new render starts: pending
+		// actions on the previous sheet must become stale immediately.
+		sheet = null;
 		generating = true;
 		showError('');
 		var btn = $('btn-generate');
@@ -514,29 +518,24 @@
 		});
 	}
 
-	/** Lazily rasterises the composed sheet once per generation: print,
-	 *  browse, save and share all work from the PNG, which Android handles
-	 *  natively (unlike SVG). */
-	function ensurePng() {
-		if (sheet.png) return Promise.resolve(sheet.png);
-		setProgress('Converting the sheet to PNG…', 0.4);
-		// Native tiles the SVG and streams the PNG, so the configured
-		// resolution is honoured even at 600 dpi. The basemap is read
-		// region by region from the original PNG (no downsampling).
-		var dpi = settings.dpi;
-		var layout = sheet.geometry.layout;
+	/** Builds a native request for one captured sheet. Native tiles the SVG
+	 *  and streams the PNG, reading the basemap region by region at full
+	 *  resolution even at 600 dpi. */
+	function rasterizeSheet(target) {
+		var dpi = target.sizePx.renderDpi;
+		var layout = target.geometry.layout;
 		var width = Math.round(layout.paperWidthMm / 25.4 * dpi);
 		var height = Math.round(layout.paperHeightMm / 25.4 * dpi);
-		var place = Composer.placement(sheet.geometry, sheet.raster);
-		sheet.png = osmand.rasterize({
-			name: sheet.fileName + '.png',
-			svg: sheet.noMapSvg,
+		var place = Composer.placement(target.geometry, target.raster);
+		return osmand.rasterize({
+			name: target.fileName + '.png',
+			svg: target.noMapSvg,
 			width: width,
 			height: height,
 			paperWidthMm: layout.paperWidthMm,
 			// Placement in paper millimetres: frame offset + raster box.
 			basemap: {
-				path: sheet.raster.href || '',
+				path: target.raster.href || '',
 				x: layout.leftMarginMm + place.x,
 				y: layout.topMarginMm + place.y,
 				w: place.widthMm,
@@ -548,47 +547,49 @@
 				w: layout.mapWidthMm,
 				h: layout.mapHeightMm
 			}
-		}).then(function (result) {
-			setProgress('');
-			sheet.png = result;
-			return result;
-		}).catch(function (error) {
-			setProgress('');
-			sheet.png = null;
-			throw error;
 		});
-		return sheet.png;
 	}
+
+	var sheetExport = SheetExport.create({
+		isCurrent: function (target) { return sheet === target; },
+		rasterize: rasterizeSheet,
+		saveFile: function (target, png) {
+			return osmand.saveFile({
+				name: target.fileName + '_' + SheetExport.outputTimestamp() + '.png',
+				fromPath: png.path
+			});
+		},
+		share: function (target, png) {
+			return osmand.share({ path: png.path, mime: 'image/png' });
+		},
+		viewImage: function (target, png) {
+			return osmand.viewImage({ path: png.path, mime: 'image/png' });
+		},
+		setProgress: setProgress,
+		onError: function (action, error) {
+			var labels = { save: 'Save', share: 'Share', view: 'View' };
+			var message = error && error.message ? error.message : error;
+			if (osmand.toast) osmand.toast(labels[action] + ' failed: ' + message);
+		}
+	});
 
 	function saveSheet() {
 		if (!sheet || !osmand) return;
-		ensurePng().then(function (png) {
-			return osmand.saveFile({ name: sheet.fileName + '.png', fromPath: png.path });
-		}).then(function (saved) {
-			if (saved.cancelled) return;
+		var target = sheet;
+		sheetExport.save(target).then(function (saved) {
+			if (!saved || saved.cancelled) return;
 			if (osmand.toast) osmand.toast('Saved ' + (saved.path || saved.uri));
-		}).catch(function (error) {
-			if (osmand.toast) osmand.toast('Save failed: ' + error.message);
 		});
 	}
 
-	function printSheet() {
+	function viewSheet() {
 		if (!sheet || !osmand) return;
-		ensurePng().then(function (png) {
-			return osmand.printImage({ path: png.path, jobName: 'TopoPrint ' + sheet.fileName });
-		}).catch(function (error) {
-			if (osmand.toast) osmand.toast('Print failed: ' + error.message);
-		});
+		sheetExport.view(sheet);
 	}
 
 	function shareSheet() {
 		if (!sheet || !osmand) return;
-		ensurePng().then(function (png) {
-			return osmand.share({ path: png.path, mime: 'image/png' });
-		}).catch(function (error) {
-			console.log('tp: share error ' + (error && error.message ? error.message : error));
-			if (osmand.toast) osmand.toast('Share failed: ' + error.message);
-		});
+		sheetExport.share(sheet);
 	}
 
 	// ----------------------------------------------------------------- init
@@ -659,7 +660,7 @@
 
 		$('btn-generate').addEventListener('click', generate);
 		$('btn-back').addEventListener('click', function () { showScreen('settings'); });
-		$('btn-print').addEventListener('click', printSheet);
+		$('btn-view').addEventListener('click', viewSheet);
 		$('btn-save').addEventListener('click', saveSheet);
 		$('btn-share').addEventListener('click', shareSheet);
 	}

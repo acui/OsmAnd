@@ -179,7 +179,7 @@
 	}
 
 	/**
-	 * Ground extent of the printed map frame: map area millimetres * 1.1
+	 * Ground extent of the printed map frame: map area millimetres * 1.02
 	 * overscan in meters, truncated to whole meters around the centre (same
 	 * integer semantics as the Kotlin/Python pipeline).
 	 */

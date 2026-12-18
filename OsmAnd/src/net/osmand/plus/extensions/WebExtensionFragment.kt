@@ -48,6 +48,7 @@ class WebExtensionFragment : Fragment() {
 	lateinit var app: OsmandApplication
 		private set
 	private var extension: WebExtension? = null
+	private var calls: WebExtensionCalls? = null
 	private var webView: WebView? = null
 	private var panel: FrameLayout? = null
 	private var panelFraction = 0f
@@ -132,7 +133,9 @@ class WebExtensionFragment : Fragment() {
 			allowFileAccess = false
 			allowContentAccess = false
 		}
-		webView.addJavascriptInterface(WebExtensionCalls(this, extension), WebExtensionCalls.JS_INTERFACE)
+		val calls = WebExtensionCalls(this, extension)
+		this.calls = calls
+		webView.addJavascriptInterface(calls, WebExtensionCalls.JS_INTERFACE)
 		webView.webChromeClient = object : WebChromeClient() {
 			override fun onConsoleMessage(m: ConsoleMessage): Boolean {
 				LOG.info("[${extension.id}] ${m.message()} (${m.sourceId()}:${m.lineNumber()})")
@@ -176,6 +179,8 @@ class WebExtensionFragment : Fragment() {
 			}
 		}
 		overlayLayer = null
+		calls?.close()
+		calls = null
 		webView?.destroy()
 		webView = null
 		panel = null

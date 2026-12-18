@@ -97,25 +97,25 @@ test('forced zone/hemisphere keeps northings continuous across the equator', () 
 	assert.ok(natural.northing > 9000000, 'southern false northing');
 });
 
-test('map frame bbox (locked formula)', () => {
+test('map frame bbox (locked 1.02 overscan formula)', () => {
 	const center = Utm.fromLatLon(40.0665, 116.183);
 	const bbox = Utm.mapFrameBoundingBox(center, 175, 210, 25000);
 	assert.equal(bbox.zoneNumber, 50);
 	assert.equal(bbox.zoneLetter, 'N');
-	// widthMeters = 175 * 1.1 * 25000 / 1000 = 4812.5
-	// left = E - trunc(2406.25) = 430328.41 - 2406 -> 427922
-	assert.equal(bbox.left, 427922);
-	// bottom = N - trunc(2887.5) = 4435457.86 - 2887 -> 4432570
-	assert.equal(bbox.bottom, 4432570);
-	// right = ceil(left' + 4812.5) = ceil(432734.91) -> 432735
-	assert.equal(bbox.right, 432735);
-	// top = ceil(bottom' + 5775) = ceil(4438345.86) -> 4438346
-	assert.equal(bbox.top, 4438346);
+	// widthMeters = 175 * 1.02 * 25000 / 1000 = 4462.5
+	// left = E - trunc(2231.25) = 430328.41 - 2231 -> 428097
+	assert.equal(bbox.left, 428097);
+	// bottom = N - trunc(2677.5) = 4435457.86 - 2677 -> 4432780
+	assert.equal(bbox.bottom, 4432780);
+	// right = ceil(left' + 4462.5) = ceil(432559.91) -> 432560
+	assert.equal(bbox.right, 432560);
+	// top = ceil(bottom' + 5355) = ceil(4438135.86) -> 4438136
+	assert.equal(bbox.top, 4438136);
 });
 
 test('kilometre grid alignment', () => {
-	const grid = Utm.bboxToKilometreGrid({ zoneNumber: 50, zoneLetter: 'N', left: 427922, top: 4438346, right: 432735, bottom: 4432570 });
-	assert.equal(grid.left, 427000);
+	const grid = Utm.bboxToKilometreGrid({ zoneNumber: 50, zoneLetter: 'N', left: 428097, top: 4438136, right: 432560, bottom: 4432780 });
+	assert.equal(grid.left, 428000);
 	assert.equal(grid.bottom, 4432000);
 	assert.equal(grid.right, 433000);
 	assert.equal(grid.top, 4439000);

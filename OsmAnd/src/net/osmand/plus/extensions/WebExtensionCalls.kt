@@ -42,10 +42,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.zip.CRC32
 import java.util.zip.Deflater
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.BooleanSupplier
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -67,7 +74,10 @@ class WebExtensionCalls(
 	private val renderExecutor = Executors.newSingleThreadExecutor { r ->
 		Thread(r, "ext-rasterize")
 	}
-	private val renderCounter = AtomicInteger()
+	private val closed = AtomicBoolean(false)
+
+	private fun outputTimestamp(): String =
+		SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
 	private val prefs: SharedPreferences
 		get() = app.getSharedPreferences("webext_${extension.id}", Context.MODE_PRIVATE)
@@ -78,10 +88,50 @@ class WebExtensionCalls(
 	@JavascriptInterface
 	fun apiVersion(): String = WebExtension.API_VERSION.toString()
 
+	/** Stops accepting work and releases the worker with the fragment view. */
+	fun close() {
+		if (closed.compareAndSet(false, true)) {
+			handler.removeCallbacksAndMessages(null)
+			renderExecutor.shutdownNow().forEach { (it as? RenderTask)?.discard() }
+		}
+	}
+
+	private fun executeRender(onDiscard: (() -> Unit)? = null, task: () -> Unit): Boolean {
+		if (closed.get()) {
+			onDiscard?.invoke()
+			return false
+		}
+		return try {
+			renderExecutor.execute(RenderTask(task, onDiscard))
+			true
+		} catch (_: RejectedExecutionException) {
+			// close() won the race with this submission.
+			onDiscard?.invoke()
+			false
+		}
+	}
+
+	private class RenderTask(
+		private val task: () -> Unit,
+		private val onDiscard: (() -> Unit)?
+	) : Runnable {
+		private val started = AtomicBoolean(false)
+
+		override fun run() {
+			if (started.compareAndSet(false, true)) task()
+		}
+
+		fun discard() {
+			if (started.compareAndSet(false, true)) onDiscard?.invoke()
+		}
+	}
+
 	@JavascriptInterface
 	fun call(method: String, argsJson: String?, callId: String) {
+		if (closed.get()) return
 		// JS bridge thread -> UI thread; every answer is asynchronous.
 		handler.post {
+			if (closed.get()) return@post
 			try {
 					val args = if (argsJson.isNullOrEmpty()) JSONObject() else JSONObject(argsJson)
 					dispatch(method, args, callId)
@@ -120,6 +170,9 @@ class WebExtensionCalls(
 			}
 			"printImage" -> if (check(WebExtension.PERM_FILES, id)) {
 				printImage(a, id)
+			}
+			"viewImage" -> if (check(WebExtension.PERM_FILES, id)) {
+				viewImage(a, id)
 			}
 			"share" -> if (check(WebExtension.PERM_FILES, id)) share(a, id)
 			"print" -> if (check(WebExtension.PERM_PRINT, id)) {
@@ -163,7 +216,7 @@ class WebExtensionCalls(
 	}
 
 	private fun renderMap(a: JSONObject, id: String) {
-		val name = "render_${renderCounter.incrementAndGet()}.png"
+		val name = "render_${outputTimestamp()}_${outputCounter.incrementAndGet()}.png"
 		val out = File(host.outDir, name)
 		// {terrain: {...}} switches to the v2 GL backend (terrain + georef corners).
 		val terrain = a.optJSONObject("terrain")
@@ -267,13 +320,23 @@ class WebExtensionCalls(
 		request.terrain = options
 		val start = System.currentTimeMillis()
 		TerrainOffscreenRenderer(app, request, terrainProgressListener(), { result ->
-			// Heavy IO (PNG encode of a 200 MB raster, dir cleanup) must not
-			// run on the UI thread; resolve()/js() re-posts to the main looper.
-			renderExecutor.execute {
+			if (closed.get()) {
+				result?.bitmap?.recycle()
+				return@TerrainOffscreenRenderer
+			}
+			// Heavy IO (PNG encode of a 200 MB raster) must not run on the
+			// UI thread; resolve()/js() re-posts to the main looper.
+			executeRender(onDiscard = {
+				result?.bitmap?.recycle()
+			}) {
 				if (result == null) {
 					host.resolve(id, null, "terrain render failed " +
 							"(interrupted, exceeds the memory budget, or no verified capture)")
-					return@execute
+					return@executeRender
+				}
+				if (closed.get() || Thread.currentThread().isInterrupted) {
+					result.bitmap.recycle()
+					return@executeRender
 				}
 				try {
 					try {
@@ -284,14 +347,7 @@ class WebExtensionCalls(
 						// buffer allocation OOMs on the crowded heap.
 						result.bitmap.recycle()
 					}
-					// Drop the previous basemap rasters: the print working
-					// directory must not accumulate a render_*.png per
-					// generation. Keep one older raster as a fallback: if the
-					// JS compose step fails after this point, the still
-					// displayed previous sheet can still fetch its basemap.
-					host.outDir.listFiles { f ->
-						f.name.startsWith("render_") && f.name.endsWith(".png") && f != out
-					}?.sortedByDescending { it.lastModified() }?.drop(1)?.forEach { it.delete() }
+					if (closed.get()) return@executeRender
 					val g = result.georef
 					val corners = JSONArray()
 						.put(cornerLatLon(g.topLeft))
@@ -310,7 +366,7 @@ class WebExtensionCalls(
 					host.resolve(id, null, e.message)
 				}
 			}
-		}, { false }).start()
+		}, BooleanSupplier { closed.get() }).start()
 	}
 
 	private fun cornerLatLon(point: LatLon): JSONObject =
@@ -371,6 +427,27 @@ class WebExtensionCalls(
 		host.resolve(id, true, null)
 	}
 
+	/** Opens a generated image in the system viewer with read access through FileProvider. */
+	private fun viewImage(a: JSONObject, id: String) {
+		try {
+			val file = File(a.getString("path")).canonicalFile
+			val root = host.outDir.canonicalPath + File.separator
+			if (!file.path.startsWith(root) || !file.isFile) {
+				host.resolve(id, null, "only files generated by this extension can be viewed")
+				return
+			}
+			val uri = AndroidUtils.getUriForFile(app, file)
+			val intent = Intent(Intent.ACTION_VIEW)
+				.setDataAndType(uri, a.optString("mime", "image/png"))
+				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			host.requireActivity().startActivity(intent)
+			host.resolve(id, true, null)
+		} catch (e: Exception) {
+			LOG.error("viewImage failed", e)
+			host.resolve(id, null, e.message.toString())
+		}
+	}
+
 	/** `{fromPath}` reads an already-generated out file; `{text}`, `{base64}`
 	 *  or `{dataUrl}` decode inline payloads. */
 	private fun payloadBytes(a: JSONObject): ByteArray = when {
@@ -424,18 +501,21 @@ class WebExtensionCalls(
 	}
 
 	/**
-	 * `{name, svg, width, height}` — renders the inline SVG with the native
-	 * AndroidSVG engine (exact viewBox scaling/clipping) on a worker thread
-	 * and saves the PNG into the extension out dir; resolves
-	 * `{path,width,height}`. Print, save and share work from this raster.
+	 * `{svg, width, height, paperWidthMm, basemap?, frame?}` — renders the
+	 * inline SVG with the native AndroidSVG engine (exact viewBox
+	 * scaling/clipping) on a worker thread and saves a timestamped PNG into
+	 * the extension out dir; resolves `{path,width,height}`. Save, share and
+	 * view work from this raster.
 	 */
 	private fun rasterize(a: JSONObject, id: String) {
-		renderExecutor.execute { renderRaster(a, id) }
+		executeRender { renderRaster(a, id) }
 	}
 
 	private fun renderRaster(a: JSONObject, id: String) {
+		val finalFile = File(host.outDir,
+			"sheet_${outputTimestamp()}_${outputCounter.incrementAndGet()}.png")
+		val tempFile = File(host.outDir, finalFile.name + ".tmp")
 		try {
-			val name = a.getString("name").replace(Regex("[^A-Za-z0-9._-]"), "_")
 			val w = a.optInt("width", 2480).coerceIn(200, 16000)
 			val h = a.optInt("height", 3508).coerceIn(200, 40000)
 			val paperWmm = a.optDouble("paperWidthMm", 0.0)
@@ -443,32 +523,59 @@ class WebExtensionCalls(
 			val pxPerMm = w / paperWmm
 			val svg = SVG.getFromInputStream(
 				java.io.ByteArrayInputStream(a.getString("svg").toByteArray(Charsets.UTF_8)))
-			val file = File(host.outDir, name)
 			// The SVG arrives without the basemap <image>: each strip is
 			// rendered vector-only, and the exact raster region under it is
 			// region-decoded from the basemap file and composited beneath
 			// (no full decode, no downsampling, flat memory).
 			val basemap = a.optJSONObject("basemap")
 			val layer = basemap?.let { bm ->
-				val relative = bm.getString("path").removePrefix("/__osmand/out/").removePrefix("/")
+				val rawPath = bm.getString("path")
+				if (rawPath.isEmpty()) throw IOException("basemap path is required")
+				val relative = rawPath.removePrefix("/__osmand/out/").removePrefix("/")
 				val rasterFile = File(host.outDir, relative).canonicalFile
-				if (!rasterFile.path.startsWith(host.outDir.canonicalPath + File.separator) || !rasterFile.isFile) {
-					null
-				} else {
-					val frame = a.optJSONObject("frame")
-					BasemapLayer(
-						rasterFile,
-						bm.getDouble("x"), bm.getDouble("y"),
-						bm.getDouble("w"), bm.getDouble("h"),
-						frame?.getDouble("x") ?: 0.0, frame?.getDouble("y") ?: 0.0,
-						frame?.getDouble("w") ?: 0.0, frame?.getDouble("h") ?: 0.0,
-						pxPerMm, w)
+				if (!rasterFile.path.startsWith(host.outDir.canonicalPath + File.separator)) {
+					throw SecurityException("basemap must be inside the extension output directory")
 				}
+				if (!rasterFile.isFile) throw IOException("basemap not found: $relative")
+				val bx = bm.getDouble("x")
+				val by = bm.getDouble("y")
+				val bw = bm.getDouble("w")
+				val bh = bm.getDouble("h")
+				if (!bx.isFinite() || !by.isFinite() || !bw.isFinite() || !bh.isFinite()
+					|| bw <= 0.0 || bh <= 0.0) {
+					throw IllegalArgumentException("basemap placement must be finite and positive")
+				}
+				val paperHmm = h / pxPerMm
+				val frame = a.optJSONObject("frame")
+				val fx = frame?.optDouble("x", 0.0) ?: 0.0
+				val fy = frame?.optDouble("y", 0.0) ?: 0.0
+				val fw = frame?.optDouble("w", paperWmm) ?: paperWmm
+				val fh = frame?.optDouble("h", paperHmm) ?: paperHmm
+				if (!fx.isFinite() || !fy.isFinite() || !fw.isFinite() || !fh.isFinite()
+					|| fw <= 0.0 || fh <= 0.0) {
+					throw IllegalArgumentException("frame must be finite and positive")
+				}
+				val ix0 = maxOf(bx, fx, 0.0)
+				val iy0 = maxOf(by, fy, 0.0)
+				val ix1 = minOf(bx + bw, fx + fw, paperWmm)
+				val iy1 = minOf(by + bh, fy + fh, paperHmm)
+				if (ix1 <= ix0 || iy1 <= iy0) {
+					throw IllegalArgumentException("basemap does not intersect the printed frame")
+				}
+				BasemapLayer(
+					rasterFile, bx, by, bw, bh, fx, fy, fw, fh, pxPerMm, w)
 			}
-			writePngTiled(file, svg, w, h, layer, pxPerMm)
-			host.resolve(id, JSONObject().put("path", file.absolutePath)
+			writePngTiled(tempFile, svg, w, h, layer, pxPerMm)
+			if (layer != null && !layer.drewAny) {
+				throw IOException("basemap did not render any pixels")
+			}
+			if (Thread.currentThread().isInterrupted) throw InterruptedException("rasterization interrupted")
+			if (!tempFile.renameTo(finalFile)) throw IOException("cannot finalize raster ${finalFile.name}")
+			host.resolve(id, JSONObject().put("path", finalFile.absolutePath)
 				.put("width", w).put("height", h), null)
 		} catch (e: Exception) {
+			tempFile.delete()
+			finalFile.delete()
 			LOG.error("rasterize failed", e)
 			host.resolve(id, null, e.message.toString())
 		}
@@ -498,6 +605,8 @@ class WebExtensionCalls(
 		private val fy0 = frameYMm * pxPerMm
 		private val fx1 = fx0 + frameWMm * pxPerMm
 		private val fy1 = fy0 + frameHMm * pxPerMm
+		var drewAny = false
+			private set
 
 		/** Draws the basemap part of the strip [yTopPx, yTopPx + tileH). */
 		fun drawTile(canvas: Canvas, yTopPx: Double, tileH: Int) {
@@ -511,10 +620,12 @@ class WebExtensionCalls(
 			val sx1 = ((ix1 - dx0) / (dx1 - dx0) * srcW).roundToInt().coerceIn(0, srcW)
 			val sy1 = ((iy1 - dy0) / (dy1 - dy0) * srcH).roundToInt().coerceIn(0, srcH)
 			if (sx1 <= sx0 || sy1 <= sy0) return
-			val region = decoder.decodeRegion(Rect(sx0, sy0, sx1, sy1), null) ?: return
+			val region = decoder.decodeRegion(Rect(sx0, sy0, sx1, sy1), null)
+				?: throw IOException("cannot decode basemap region")
 			try {
 				canvas.drawBitmap(region, null,
 					RectF(ix0.toFloat(), (iy0 - yTopPx).toFloat(), ix1.toFloat(), (iy1 - yTopPx).toFloat()), null)
+				drewAny = true
 			} finally {
 				region.recycle()
 			}
@@ -551,6 +662,7 @@ class WebExtensionCalls(
 				writePngChunk(out, "IHDR", ihdr, 0, ihdr.size, crc)
 				var y = 0
 				while (y < h) {
+					if (Thread.currentThread().isInterrupted) throw InterruptedException("rasterization interrupted")
 					val th = min(tileH, h - y)
 					val strip = Bitmap.createBitmap(w, th, Bitmap.Config.ARGB_8888)
 					try {
@@ -567,6 +679,7 @@ class WebExtensionCalls(
 						strip.recycle()
 					}
 					for (r in 0 until th) {
+						if (Thread.currentThread().isInterrupted) throw InterruptedException("rasterization interrupted")
 						row[0] = 0 // filter: None
 						var o = 1
 						var off = r * w
@@ -741,6 +854,7 @@ class WebExtensionCalls(
 
 	companion object {
 		private val LOG = PlatformUtil.getLog(WebExtensionCalls::class.java)
+		private val outputCounter = AtomicInteger()
 
 		const val JS_INTERFACE = "OsmAndHost"
 		/** DPI the map style is laid out for — the anchor of the print presentation. */
@@ -776,6 +890,7 @@ class WebExtensionCalls(
 			    saveFile: (a) => call('saveFile', a),
 			    rasterize: (a) => call('rasterize', a),
 			    printImage: (a) => call('printImage', a),
+			    viewImage: (a) => call('viewImage', a),
 			    share: (a) => call('share', a),
 			    print: (a) => call('print', a),
 			    declination: (a) => call('declination', a),

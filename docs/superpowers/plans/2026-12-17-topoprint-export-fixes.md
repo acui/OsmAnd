@@ -48,7 +48,7 @@
 
 - [ ] **Step 1: Write failing deferred-promise tests**
 
-Test that deferred A rasterization followed by replacement with current B neither writes A's result into B nor calls save/share/view; concurrent `ensurePng(A)` calls invoke `rasterize(A)` once; current B can still complete independently. Also test that the Save callback supplies a filename matching `<title>_YYYYMMdd_HHmmss_SSS.png` and that `viewImage` receives A's captured path only while A is current.
+Test that deferred A rasterization followed by replacement with current B neither writes A's result into B nor calls save/share/view; concurrent `ensurePng(A)` calls invoke `rasterize(A)` once; current B can still complete independently. Also test that the Save callback supplies a filename matching `<title>_YYYYMMdd_HHmmss.png` and that `viewImage` receives A's captured path only while A is current.
 
 - [ ] **Step 2: Verify the tests fail for the missing coordinator**
 
@@ -96,7 +96,7 @@ Expected: compilation succeeds; full Waydroid behavior is verified in Task 4.
 
 **Interfaces:**
 - Consumes: Task 1's `osmand.viewImage({path,mime})` and native raster requests.
-- Produces: `viewImage` in `WebExtensionCalls.API_JS`; unique `render_<timestamp>_<counter>.png` and `sheet_<timestamp>_<counter>.png` files.
+- Produces: `viewImage` in `WebExtensionCalls.API_JS`; unique `render_<yyyyMMdd_HHmmss>_<counter>.png` and `sheet_<yyyyMMdd_HHmmss>_<counter>.png` files.
 - Rasterization writes `<final>.tmp` and renames to the final path only after complete success. Save names remain user-facing `<sheet-title>_<timestamp>.png`.
 
 - [ ] **Step 1: Define native failing checks**

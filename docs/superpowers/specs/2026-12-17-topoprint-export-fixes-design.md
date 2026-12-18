@@ -12,7 +12,7 @@ Fix review issues 1, 3, 4 and 5 without allowing an old asynchronous sheet opera
 - Fail rasterization when a requested basemap is missing, outside the allowed directory, unreadable or undecodable.
 - Avoid output-name collisions with timestamps; retain old outputs as requested.
 - View the generated PNG through an Android image viewer instead of opening the print UI.
-- Include the title and output time in saved PNG filenames.
+- Include the title and output time in saved PNG filenames, using second precision (`yyyyMMdd_HHmmss`); native outputs also retain an atomic counter for same-second uniqueness.
 
 ## Non-goals
 

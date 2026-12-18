@@ -43,7 +43,7 @@ test('custom paper uses the short/long side ordering', () => {
 	assert.equal(layout.leftMarginMm, 17.5);
 });
 
-test('geometry: bbox, grid, convergence, coverage', () => {
+test('geometry: bbox, grid and convergence', () => {
 	const centerUtm = Utm.fromLatLon(40.0665, 116.183);
 	const geom = G.computeGeometry('A4', 'PORTRAIT', 25000, 40.0665, 116.183, -7.5);
 	assert.equal(geom.centerUtm.zoneNumber, centerUtm.zoneNumber);
@@ -52,9 +52,10 @@ test('geometry: bbox, grid, convergence, coverage', () => {
 	assert.ok(Math.abs(geom.kMm - 1000 / 25000) < 1e-9);
 	assert.equal(geom.zoneLabel, '50T');
 	assert.equal(geom.grid.step, G.gridStepMeters(25000));
-	// Rotated coverage must cover the axis-aligned bbox at any convergence.
-	assert.ok(geom.rotatedCoverageWidthMeters >= geom.bbox.right - geom.bbox.left);
-	assert.ok(geom.rotatedCoverageHeightMeters >= geom.bbox.top - geom.bbox.bottom);
+	// 1.02 overscan of the 175 x 210 mm frame at 1:25000, truncated/ceiled
+	// around the centre like the native pipeline.
+	assert.equal(geom.bbox.right - geom.bbox.left, 4463);
+	assert.equal(geom.bbox.top - geom.bbox.bottom, 5356);
 });
 
 test('grid step picks the smallest 1/2/5 unit reaching 3 cm', () => {
@@ -69,9 +70,9 @@ test('render raster sizing (300 dpi reference)', () => {
 	// gmpp = 25.4 * 25000 / (1000 * 300) = 2.116666.. m/px
 	const gmpp = 25.4 * 25000 / (1000 * 300);
 	assert.ok(Math.abs(size.groundMetersPerPixel - gmpp) < 1e-9);
-	assert.equal(size.widthPx, Math.ceil(geom.rotatedCoverageWidthMeters / gmpp));
-	assert.equal(size.heightPx, Math.ceil(geom.rotatedCoverageHeightMeters / gmpp));
-	assert.ok(size.widthPx > 2000 && size.widthPx < 2600, `widthPx ${size.widthPx}`);
+	// ceil(4463 / 2.116666..) = 2109, ceil(5356 / 2.116666..) = 2531
+	assert.equal(size.widthPx, 2109);
+	assert.equal(size.heightPx, 2531);
 });
 
 test('render dpi is capped at 600', () => {
@@ -81,9 +82,9 @@ test('render dpi is capped at 600', () => {
 	assert.ok(Math.abs(size.groundMetersPerPixel - gmpp) < 1e-9);
 });
 
-test('lat/lon box around the centre covers the rotated coverage', () => {
-	const box = G.latLonBox(40.0665, 116.183, 4812.5, 5775);
-	assert.ok(Math.abs(box.north - (40.0665 + 5775 / 2 / 111320)) < 1e-9);
-	const degLon = 4812.5 / 2 / (111320 * Math.cos(40.0665 * Math.PI / 180));
+test('lat/lon box around the centre uses the overscanned ground extent', () => {
+	const box = G.latLonBox(40.0665, 116.183, 4462.5, 5355);
+	assert.ok(Math.abs(box.north - (40.0665 + 5355 / 2 / 111320)) < 1e-9);
+	const degLon = 4462.5 / 2 / (111320 * Math.cos(40.0665 * Math.PI / 180));
 	assert.ok(Math.abs(box.east - (116.183 + degLon)) < 1e-9);
 });
