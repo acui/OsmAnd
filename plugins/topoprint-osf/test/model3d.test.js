@@ -1,0 +1,209 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const M = require('../extensions/topoprint/model3d.js');
+
+function checkClosed(mesh, label) {
+	const edges = new Map();
+	const directed = new Set();
+	for (let t = 0; t < mesh.tCount; t++) {
+		const a = mesh.indices[t * 3];
+		const b = mesh.indices[t * 3 + 1];
+		const c = mesh.indices[t * 3 + 2];
+		for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+			const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+			edges.set(key, (edges.get(key) || 0) + 1);
+			const dkey = `${u}>${v}`;
+			assert.ok(!directed.has(dkey), `${label}: duplicate directed edge ${dkey}`);
+			directed.add(dkey);
+		}
+	}
+	for (const [key, count] of edges) {
+		assert.equal(count, 2, `${label}: edge ${key} appears ${count} times`);
+	}
+	for (const dkey of directed) {
+		const [u, v] = dkey.split('>').map(Number);
+		assert.ok(directed.has(`${v}>${u}`), `${label}: missing opposite edge for ${dkey}`);
+	}
+}
+
+function testMapper() {
+	const corners = [
+		{ lat: 40.02, lon: 116.10 },
+		{ lat: 40.02, lon: 116.12 },
+		{ lat: 40.00, lon: 116.12 },
+		{ lat: 40.00, lon: 116.10 }
+	];
+	const placement = { x: 0, y: 0, widthMm: 200, heightMm: 200 };
+	return new M.GeoMapper(corners, placement, 180, 180);
+}
+
+function paletteColorizer(cols, rows) {
+	const colorizer = new M.Colorizer([0x2E7D32, 0x1976D2, 0x000000, 0xFFFFFF],
+		'palette', cols, rows, 180, 180);
+	colorizer.prepare(() => 0x2E7D32);
+	return colorizer;
+}
+
+test('terrain and buildings produce closed oriented meshes', () => {
+	const colorizer = paletteColorizer(3, 3);
+	const mesh = new M.Mesh(16);
+	const surface = new M.TerrainSurface(3, 3, 100, 100);
+	const maxZ = M.buildTerrain(mesh, surface, 100, 100, 2, 1, 0,
+		new Float32Array([0, 0, 0, 0, 5, 0, 0, 0, 0]), colorizer);
+	assert.equal(maxZ, 7, 'base 2 + 5 m relief at 1:1000 scale');
+	assert.equal(mesh.tCount, 32);
+	checkClosed(mesh, 'terrain');
+
+	const mapper = testMapper();
+	const b = new M.Mesh(16);
+	const corners = [
+		{ lat: 40.009, lon: 116.109 },
+		{ lat: 40.009, lon: 116.111 },
+		{ lat: 40.011, lon: 116.111 },
+		{ lat: 40.011, lon: 116.109 }
+	];
+	const points = new Float64Array(b ? corners.length * 2 : 0);
+	for (let i = 0; i < corners.length; i++) {
+		points[i * 2] = corners[i].lat;
+		points[i * 2 + 1] = corners[i].lon;
+	}
+	const polygons = {
+		points,
+		offsets: new Int32Array([0, 4]),
+		attributes: [{ building: 'yes', height: '10' }]
+	};
+	const bColor = paletteColorizer(3, 3);
+	const count = M.buildBuildings(b, polygons, mapper, surface, {
+		mapWidthMm: 180, mapHeightMm: 180, scaleDenominator: 1000, verticalExaggeration: 1
+	}, bColor, () => 0x2E7D32);
+	assert.equal(count, 1);
+	assert.equal(b.tCount, 12, '4 walls * 2 + bottom 2 + flat roof 2');
+	checkClosed(b, 'building flat roof');
+
+	const gable = new M.Mesh(16);
+	const gableCount = M.buildBuildings(gable, {
+		points,
+		offsets: new Int32Array([0, 4]),
+		attributes: [{ building: 'yes', height: '10', 'roof:shape': 'gabled' }]
+	}, mapper, surface, {
+		mapWidthMm: 180, mapHeightMm: 180, scaleDenominator: 1000, verticalExaggeration: 1
+	}, paletteColorizer(3, 3), () => 0x2E7D32);
+	assert.equal(gableCount, 1);
+	assert.ok(gable.tCount > 12, 'pitched roof adds triangles');
+	checkClosed(gable, 'building gabled roof');
+});
+
+test('parseLength and building shape follow OSM tags', () => {
+	assert.equal(M.parseLength('10 m'), 10);
+	assert.ok(Math.abs(M.parseLength("30'") - 9.144) < 1e-6);
+	const shape = M.parseBuildingShape({
+		height: '12', 'building:levels': '4', 'roof:shape': 'gabled', 'roof:height': '2'
+	}, false);
+	assert.equal(shape.wallHeightM, 10);
+	assert.equal(shape.roofHeightM, 2);
+	assert.equal(shape.roofShape, 'gabled');
+	assert.equal(M.parseBuildingShape({ 'building:part': 'yes' }, true), null);
+});
+
+test('WCMYK and custom dither modes quantize every point against the palette', () => {
+	const colors = [];
+	for (let y = 0; y < 8; y++) {
+		for (let x = 0; x < 8; x++) colors.push((x * 32 << 16) | (y * 32 << 8) | 128);
+	}
+	const wcmyk = new M.Colorizer([0xFFFFFF, 0x00FFFF, 0xFF00FF, 0xFFFF00, 0x000000],
+		'wcmyk', 8, 8, 80, 80);
+	wcmyk.prepare((u, v) => colors[Math.round(v * 7) * 8 + Math.round(u * 7)]);
+	const seen = new Set();
+	for (let i = 0; i < wcmyk.gridColorIndices.length; i++) {
+		assert.ok(wcmyk.gridColorIndices[i] >= 0 && wcmyk.gridColorIndices[i] < 5);
+		seen.add(wcmyk.gridColorIndices[i]);
+	}
+	assert.ok(seen.size > 1, 'dithering uses more than one palette colour');
+
+	const custom = new M.Colorizer([0x000000, 0xFFFFFF, 0x2E7D32], 'dither', 8, 8, 80, 80);
+	custom.prepare((u, v) => colors[Math.round(v * 7) * 8 + Math.round(u * 7)]);
+	assert.ok(custom.gridColorIndices.every(i => i >= 0 && i < 3));
+});
+
+test('binary STL chunks have valid count, sizes and normals', () => {
+	const mesh = new M.Mesh(4);
+	const a = mesh.addVertex(0, 0, 0);
+	const b = mesh.addVertex(10, 0, 0);
+	const c = mesh.addVertex(0, 10, 0);
+	mesh.addTriangle(a, b, c, 0);
+	const chunks = Array.from(M.writeStlChunks([mesh], 50));
+	const bytes = Buffer.concat(chunks.map(c => Buffer.from(c)));
+	assert.equal(bytes.length, 84 + 50);
+	assert.equal(bytes.readUInt32LE(80), 1);
+	assert.equal(bytes.readFloatLE(84 + 8), 1, 'normal +z');
+	assert.equal(bytes.readUInt16LE(84 + 48), 0);
+});
+
+test('3MF chunks form a valid stored ZIP with colours and mesh XML', () => {
+	const terrain = new M.Mesh(4);
+	const a = terrain.addVertex(0, 0, 0);
+	const b = terrain.addVertex(10, 0, 0);
+	const c = terrain.addVertex(0, 10, 0);
+	const d = terrain.addVertex(0, 0, 10);
+	terrain.addTriangle(a, b, c, 0);
+	terrain.addTriangle(a, b, d, 1);
+	const palette = ['#000000', '#FFFFFF', '#2E7D32'];
+	const chunks = Array.from(M.write3mfChunks(palette, 'Test & Map', terrain, null, 1024));
+	const zip = Buffer.concat(chunks.map(c => Buffer.from(c)));
+	// Parse central directory (stored entries with data descriptors).
+	const eocd = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+	assert.ok(eocd >= 0, 'EOCD present');
+	const count = zip.readUInt16LE(eocd + 10);
+	const cdSize = zip.readUInt32LE(eocd + 12);
+	const cdOffset = zip.readUInt32LE(eocd + 16);
+	assert.equal(count, 3);
+	assert.equal(cdOffset + cdSize, eocd);
+	const entries = {};
+	let off = cdOffset;
+	for (let i = 0; i < count; i++) {
+		assert.equal(zip.readUInt32LE(off), 0x02014b50);
+		const crc = zip.readUInt32LE(off + 16);
+		const size = zip.readUInt32LE(off + 24);
+		const nameLen = zip.readUInt16LE(off + 28);
+		const extraLen = zip.readUInt16LE(off + 30);
+		const commentLen = zip.readUInt16LE(off + 32);
+		const localOffset = zip.readUInt32LE(off + 42);
+		const name = zip.slice(off + 46, off + 46 + nameLen).toString('utf8');
+		assert.equal(zip.readUInt32LE(localOffset), 0x04034b50);
+		const lNameLen = zip.readUInt16LE(localOffset + 26);
+		const lExtraLen = zip.readUInt16LE(localOffset + 28);
+		const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+		const data = zip.slice(dataStart, dataStart + size);
+		let crcCheck = 0xFFFFFFFF;
+		for (const byte of data) {
+			crcCheck ^= byte;
+			for (let k = 0; k < 8; k++) crcCheck = (crcCheck & 1) ? (0xEDB88320 ^ (crcCheck >>> 1)) : (crcCheck >>> 1);
+		}
+		assert.equal((crcCheck ^ 0xFFFFFFFF) >>> 0, crc, `${name} CRC matches`);
+		entries[name] = data.toString('utf8');
+		off += 46 + nameLen + extraLen + commentLen;
+	}
+	assert.ok(entries['[Content_Types].xml'].includes('3dmodel+xml'));
+	assert.ok(entries['_rels/.rels'].includes('3D/3dmodel.model'));
+	const xml = entries['3D/3dmodel.model'];
+	assert.ok(xml.includes('<m:color color="#2E7D32"/>'));
+	assert.ok(xml.includes('Test &amp; Map'));
+	assert.equal((xml.match(/<triangle /g) || []).length, 2);
+	assert.ok(xml.includes('name="terrain"'));
+});
+
+test('base64 coordinate/height round trips', () => {
+	const pairs = [40.1, 116.2, 39.9, 116.3];
+	const b64 = M.bytesToBase64(M.encodeFloat64Pairs(pairs));
+	const bytes = M.base64ToBytes(b64);
+	const dv = new DataView(bytes.buffer);
+	assert.ok(Math.abs(dv.getFloat64(0, true) - 40.1) < 1e-9);
+	assert.ok(Math.abs(dv.getFloat64(24, true) - 116.3) < 1e-9);
+	const heights = new Float32Array([1.5, -2.25]);
+	const hb64 = M.bytesToBase64(new Uint8Array(heights.buffer));
+	const back = M.decodeFloat32Base64(hb64, 2);
+	assert.ok(Math.abs(back[0] - 1.5) < 1e-6);
+	assert.ok(Math.abs(back[1] + 2.25) < 1e-6);
+});
