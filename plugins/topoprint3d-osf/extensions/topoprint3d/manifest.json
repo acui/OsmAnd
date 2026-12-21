@@ -1,0 +1,9 @@
+{
+	"name": "TopoPrint 3D",
+	"version": 1,
+	"apiVersion": 1,
+	"entry": "index.html",
+	"pluginId": "topoprint3d",
+	"panelHeight": 0.62,
+	"permissions": ["map.read", "map.overlay", "map.render", "files"]
+}

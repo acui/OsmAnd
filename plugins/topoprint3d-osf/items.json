@@ -1,0 +1,43 @@
+{
+	"items": [
+		{
+			"type": "PLUGIN",
+			"pluginId": "topoprint3d",
+			"version": 1,
+			"name": {"en": "TopoPrint 3D", "zh-rCN": "TopoPrint 3D 模型"},
+			"description": {
+				"en": "Generate printable coloured 3D STL/3MF models from the current OsmAnd map: printer-bed sized terrain relief with DEM elevation and OSM 3D buildings, coloured directly from the rendered basemap.",
+				"zh-rCN": "由当前 OsmAnd 地图生成可打印的多色 3D STL/3MF 模型：常见打印机底板尺寸、DEM 地形起伏与 OSM 3D 建筑，直接按底图原始颜色着色。"
+			},
+			"icon": {"en": "ic_action_cube.png"}
+		},
+		{
+			"type": "FILE",
+			"pluginId": "topoprint3d",
+			"subtype": "other",
+			"file": "extensions/topoprint3d"
+		},
+		{
+			"type": "FILE",
+			"pluginId": "topoprint3d",
+			"subtype": "other",
+			"file": "plugins/topoprint3d"
+		},
+		{
+			"type": "QUICK_ACTIONS",
+			"pluginId": "topoprint3d",
+			"buttonState": {
+				"id": "topoprint3d",
+				"name": "TopoPrint 3D",
+				"enabled": true
+			},
+			"items": [
+				{
+					"name": "TopoPrint 3D",
+					"actionType": "extension.open",
+					"params": "{\"extension\":\"topoprint3d\"}"
+				}
+			]
+		}
+	]
+}
